@@ -106,7 +106,8 @@ pub fn run() {
     #[cfg(mobile)]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(android::plugin()).register_asynchronous_uri_scheme_protocol("art", android::art_protocol);
+    let builder = builder.plugin(android::serving_plugin()).plugin(android::player_plugin())
+        .register_asynchronous_uri_scheme_protocol("art", android::art_protocol);
     builder
         .setup(|app| {
             #[cfg(target_os = "android")]

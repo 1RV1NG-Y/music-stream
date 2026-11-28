@@ -42,8 +42,6 @@ class MainActivity : TauriActivity() {
     } catch (error: Exception) {
       // Background-start restrictions (or vendor policy) must never crash the app.
       android.util.Log.e("LanSync", "Android rejected the foreground service start", error)
-      LanSyncService.preferences(this).edit().putBoolean("enabled", false)
-        .putString("last-error", "Android could not start background sync: ${error.message}").apply()
       android.widget.Toast.makeText(this, "Background serving could not start. Open music-stream and tap Background serving to retry.", android.widget.Toast.LENGTH_LONG).show()
     }
   }

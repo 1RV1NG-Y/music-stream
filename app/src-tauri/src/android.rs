@@ -11,10 +11,17 @@ pub struct Controls(pub PluginHandle<tauri::Wry>);
 
 pub struct PlayerHandle(pub PluginHandle<tauri::Wry>);
 
-pub fn plugin() -> TauriPlugin<tauri::Wry> {
+pub fn serving_plugin() -> TauriPlugin<tauri::Wry> {
     Builder::new("lan-sync")
         .setup(|app, api| {
             app.manage(Controls(api.register_android_plugin("app.musicstream", "LanSyncPlugin")?));
+            Ok(())
+        }).build()
+}
+
+pub fn player_plugin() -> TauriPlugin<tauri::Wry> {
+    Builder::new("music-player")
+        .setup(|app, api| {
             app.manage(PlayerHandle(api.register_android_plugin("app.musicstream", "PlayerPlugin")?));
             Ok(())
         }).build()

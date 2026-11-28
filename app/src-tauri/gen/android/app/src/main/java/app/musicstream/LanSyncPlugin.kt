@@ -25,17 +25,25 @@ class LanSyncPlugin(private val activity: Activity) : Plugin(activity) {
       val exempt = (activity.getSystemService(Activity.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(activity.packageName)
       val notifications = Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
       val failure = LanSyncService.preferences(activity).getString("last-error", null)
-      val choices = mutableListOf(if (enabled) "Pause background sync" else "Start / resume background sync")
+      val status = when {
+        failure != null -> "Background serving could not start"
+        enabled -> "Enabled"
+        else -> "Paused"
+      }
+      val choices = mutableListOf<String>()
+      if (!enabled || failure != null) choices.add("Start / resume background sync")
+      if (enabled) choices.add("Pause background sync")
       if (!exempt) choices.add("Allow listening during device idle…")
       if (!notifications) choices.add("Allow sync notifications…")
       AlertDialog.Builder(activity).setTitle("Background serving")
-        .setMessage("${if (enabled) "Enabled" else "Paused"}. While enabled, music-stream keeps a local-network listener and CPU/Wi-Fi locks active so paired computers can play this phone's music with the screen off. This uses extra battery.\n\n${if (exempt) "Battery exemption is enabled." else "Android Doze can still block the network. For reliable receipt during idle, you can opt into a battery exemption."}\n\n${if (notifications) "Serving notifications are allowed." else "Notifications are blocked. Android can run the listener, but hides its notification; allow notifications below to see its status and Pause action."}\n\nPausing stops serving once the app leaves the screen. No cloud service is used.${if (failure == null) "" else "\n\n$failure"}")
+        .setMessage("$status. While enabled, music-stream keeps a local-network listener and CPU/Wi-Fi locks active so paired computers can play this phone's music with the screen off. This uses extra battery.\n\n${if (exempt) "Battery exemption is enabled." else "Android Doze can still block the network. For reliable receipt during idle, you can opt into a battery exemption."}\n\n${if (notifications) "Serving notifications are allowed." else "Notifications are blocked. Android can run the listener, but hides its notification; allow notifications below to see its status and Pause action."}\n\nPausing stops serving once the app leaves the screen. No cloud service is used.${if (failure == null) "" else "\n\n$failure"}")
         .setPositiveButton("Controls") { _, _ ->
           AlertDialog.Builder(activity).setTitle("Background serving")
             .setItems(choices.toTypedArray()) { _, index ->
               try {
                 when (choices[index]) {
-                  choices[0] -> if (enabled) LanSyncService.pause(activity) else {
+                  "Pause background sync" -> LanSyncService.pause(activity)
+                  "Start / resume background sync" -> {
                     LanSyncService.resume(activity)
                     if (!notifications && Build.VERSION.SDK_INT >= 33) ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 47110)
                   }
@@ -48,7 +56,6 @@ class LanSyncPlugin(private val activity: Activity) : Plugin(activity) {
                   else -> if (Build.VERSION.SDK_INT >= 33) ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 47110)
                 }
               } catch (e: Exception) {
-                LanSyncService.preferences(activity).edit().putBoolean("enabled", false).putString("last-error", e.message).apply()
                 AlertDialog.Builder(activity).setTitle("Could not change background serving").setMessage(e.message).setPositiveButton("OK", null).show()
               }
             }.setNegativeButton("Cancel", null).show()

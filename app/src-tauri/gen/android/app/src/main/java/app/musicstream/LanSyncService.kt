@@ -22,14 +22,23 @@ class LanSyncService : Service() {
     fun preferences(context: Context) = context.getSharedPreferences("lan-sync", Context.MODE_PRIVATE)
     fun enabled(context: Context) = preferences(context).getBoolean("enabled", true)
     fun startIfEnabled(context: Context) {
-      if (enabled(context)) ContextCompat.startForegroundService(context, Intent(context, LanSyncService::class.java))
+      if (!enabled(context)) return
+      try {
+        ContextCompat.startForegroundService(context, Intent(context, LanSyncService::class.java))
+      } catch (e: Exception) {
+        recordFailure(context, "Android could not start background serving: ${e.message}")
+        throw e
+      }
+    }
+    private fun recordFailure(context: Context, message: String) {
+      preferences(context).edit().putString("last-error", message).apply()
     }
     fun resume(context: Context) {
       preferences(context).edit().putBoolean("enabled", true).remove("last-error").apply()
       startIfEnabled(context)
     }
     fun pause(context: Context) {
-      preferences(context).edit().putBoolean("enabled", false).apply()
+      preferences(context).edit().putBoolean("enabled", false).remove("last-error").apply()
       context.stopService(Intent(context, LanSyncService::class.java))
     }
   }
@@ -72,7 +81,7 @@ class LanSyncService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     if (intent?.action == PAUSE) {
-      preferences(this).edit().putBoolean("enabled", false).apply()
+      preferences(this).edit().putBoolean("enabled", false).remove("last-error").apply()
     }
     if (!enabled(this)) {
       stopSelf()
@@ -83,16 +92,21 @@ class LanSyncService : Service() {
       else startForeground(ID, notification())
       acquireResources()
       LanSyncRuntime.setService(this, true) { error ->
-        if (error != null && !destroyed) {
-          preferences(this).edit().putBoolean("enabled", false).putString("last-error", "The LAN runtime could not start: ${error.message}").apply()
+        if (destroyed || !enabled(this)) return@setService
+        val notifications = getSystemService(NotificationManager::class.java)
+        if (error != null) {
+          recordFailure(this, "The LAN runtime could not start: ${error.message}")
           stopForeground(STOP_FOREGROUND_REMOVE)
-          getSystemService(NotificationManager::class.java).notify(ID + 1, notification("Open music-stream and tap Background serving to retry."))
+          notifications.notify(ID + 1, notification("Open music-stream and tap Background serving to retry."))
           stopSelf()
+        } else {
+          preferences(this).edit().remove("last-error").apply()
+          notifications.cancel(ID + 1)
         }
       }
     } catch (e: Exception) {
       Log.e("LanSync", "Foreground listener failed", e)
-      preferences(this).edit().putBoolean("enabled", false).putString("last-error", "Android could not start background serving: ${e.message}").apply()
+      recordFailure(this, "Android could not start background serving: ${e.message}")
       stopSelf()
       return START_NOT_STICKY
     }
