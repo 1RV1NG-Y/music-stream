@@ -359,9 +359,13 @@ async fn the_pc_adds_songs_to_the_phone() {
     // Refused before anything is sent.
     let err = add(local.join("notes.txt")).await.unwrap_err();
     assert!(err.to_string().contains("doesn't play"), "{err:#}");
-    lib.set_free_floor(u64::MAX / 4);
-    assert!(add(local.join("bad.flac")).await.unwrap_err().to_string().contains("nearly full"));
-    lib.set_free_floor(0);
+    // Free space is measured on Unix only (the phone is Android).
+    #[cfg(unix)]
+    {
+        lib.set_free_floor(u64::MAX / 4);
+        assert!(add(local.join("bad.flac")).await.unwrap_err().to_string().contains("nearly full"));
+        lib.set_free_floor(0);
+    }
     lib.set_accepts_songs(false).unwrap();
     assert!(add(local.join("bad.flac")).await.unwrap_err().to_string().contains("switched off"));
     lib.set_accepts_songs(true).unwrap();
