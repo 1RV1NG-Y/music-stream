@@ -43,6 +43,15 @@ pub async fn dispatch(app: &tauri::AppHandle, method: &str, params: serde_json::
     if let Some(result) = crate::userdata::dispatch(&node, &index, |_| true, method, params.clone()).await {
         return result;
     }
+    // Whether paired PCs may add songs to this phone (PLAN.md §13).
+    if method == "acceptsSongs" {
+        return Ok(json!({ "on": library.accepts_songs() }));
+    }
+    if method == "setAcceptsSongs" {
+        let on: bool = serde_json::from_value(params.get("on").cloned().unwrap_or_default())?;
+        library.set_accepts_songs(on)?;
+        return Ok(json!({ "on": on }));
+    }
     if method == "lyrics" {
         let id: String = serde_json::from_value(params.get("id").cloned().unwrap_or_default())?;
         let id = musicstream_core::library::parse_hex::<16>(&id)?;

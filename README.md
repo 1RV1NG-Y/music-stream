@@ -29,6 +29,10 @@ Status: under active development. See [STATUS.md](STATUS.md) for what works toda
   from the album cover.
 - **Download to the PC:** save songs, albums or playlists from the phone into your Music
   folder (`music-stream/<artist>/<album>/`), in the background.
+- **Add to the phone:** send songs or a whole folder from the PC to the phone (pick them, or
+  drop them on the window on Linux). They land in `Music/music-stream/<artist>/<album>/` and
+  are checked end to end. Songs the phone already has are skipped. A switch on the phone
+  turns it off.
 - **Native playback:** FLAC, MP3, AAC/ALAC, Vorbis, Opus and WAV, decoded with
   [symphonia](https://github.com/pdeljanov/Symphonia) (Opus with libopus). Output via
   [cpal](https://github.com/RustAudio/cpal), with resampling to the device's rate

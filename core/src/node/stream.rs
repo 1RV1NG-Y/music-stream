@@ -1,14 +1,21 @@
 //! The stream protocol (PLAN.md §5): the device that owns the library serves its index,
 //! cover art and verified byte ranges of tracks; other devices request them.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    io::Write,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 
 use super::{Event, Node};
 use crate::{
-    library::{Library, LibraryStatus, ScanReport, ServeError},
+    library::{Library, LibraryStatus, PutCheck, ScanReport, ServeError, TrackId},
     model,
     proto::{self, BLOCK, StreamReq, StreamResp},
 };
@@ -18,6 +25,32 @@ const MAX_ART: u64 = 16 * 1024 * 1024;
 const MAX_LYRICS: u64 = 1024 * 1024;
 /// How often the library is rescanned without a reason (change notifications come later).
 const RESCAN_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// After the last song added from a PC, how long before the new index is announced.
+const PUBLISH_AFTER_PUT: Duration = Duration::from_secs(3);
+/// How long a song's sender may go quiet before the transfer is dropped.
+const PUT_STALL: Duration = Duration::from_secs(60);
+/// What a PC tells the user when the phone's build can't receive songs.
+const PUT_UNSUPPORTED: &str = "Update music-stream on the phone to add songs.";
+
+/// How an added song ended (PLAN.md §13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PutReply {
+    /// The library already had it.
+    AlreadyThere(TrackId),
+    /// Added as this track at this rev (0 when it's not known).
+    Saved(TrackId, u64),
+}
+
+/// The connection to the phone dropped while a song was being added, so it may or may not
+/// have arrived: asking again is safe (the phone answers `AlreadyThere` if it did).
+#[derive(Debug, Clone, Copy)]
+pub struct ConnectionLost;
+
+impl std::fmt::Display for ConnectionLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The connection to the phone dropped.")
+    }
+}
 
 /// What an index request got.
 pub enum IndexReply {
@@ -63,7 +96,9 @@ impl ReadStream {
 impl Node {
     /// Makes this device serve `library` to its paired devices, and keeps it rescanned.
     pub fn serve_library(&self, library: Arc<Library>) {
+        let lib = library.clone();
         if self.0.library.set(library).is_ok() {
+            tokio::task::spawn_blocking(move || lib.clean_staging());
             tokio::spawn(self.clone().library_loop());
         }
     }
@@ -142,6 +177,9 @@ impl Node {
                 Err(_) => proto::write_msg(&mut send, &StreamResp::Missing).await?,
             },
             StreamReq::Read { track, rev, start, end } => self.serve_read(&library, &mut send, track, rev, start, end).await?,
+            StreamReq::Put { name, size, sample, hash } => {
+                self.serve_put(&library, &mut send, &mut recv, name, size, sample, hash).await?;
+            }
             StreamReq::Lyrics { track } => {
                 let lib = library.clone();
                 match tokio::task::spawn_blocking(move || lib.lyrics(&track)).await? {
@@ -189,6 +227,65 @@ impl Node {
             offset += len as u64;
         }
         proto::write_msg(send, &StreamResp::End).await
+    }
+
+    /// Receives one song from a PC (PLAN.md §13): checked, written to staging while hashed,
+    /// verified, then placed and indexed. A failure leaves nothing behind.
+    #[allow(clippy::too_many_arguments)]
+    async fn serve_put(&self, library: &Arc<Library>, send: &mut SendStream, recv: &mut RecvStream, name: String, size: u64, sample: [u8; 32], hash: [u8; 32]) -> Result<()> {
+        let _one = library.put_lock.lock().await;
+        let lib = library.clone();
+        let n = name.clone();
+        match tokio::task::spawn_blocking(move || lib.check_put(&n, size, &sample)).await? {
+            PutCheck::Go => {}
+            PutCheck::AlreadyThere(track) => return proto::write_msg(send, &StreamResp::AlreadyThere { track }).await,
+            PutCheck::Refused(reason) => return proto::write_msg(send, &StreamResp::Refused { reason }).await,
+        }
+        let lib = library.clone();
+        let n = name.clone();
+        let (file, staged) = match tokio::task::spawn_blocking(move || lib.stage(&n)).await? {
+            Ok(staged) => staged,
+            Err(e) => return proto::write_msg(send, &StreamResp::Failed { reason: format!("{e:#}") }).await,
+        };
+        proto::write_msg(send, &StreamResp::Ready).await?;
+        let result = async {
+            let got = receive_into(recv, file, size).await?;
+            if got != hash {
+                bail!("The song arrived damaged; try again.");
+            }
+            let lib = library.clone();
+            let staged = staged.clone();
+            tokio::task::spawn_blocking(move || lib.place(&staged, &name, size, sample)).await?
+        }
+        .await;
+        match result {
+            Ok((track, rev)) => {
+                tracing::info!("song added from a PC");
+                self.publish_soon(library);
+                proto::write_msg(send, &StreamResp::Saved { track, rev }).await
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&staged);
+                tracing::warn!("receiving a song failed: {e:#}");
+                // The sender may be gone already; saying why is best effort.
+                let _ = proto::write_msg(send, &StreamResp::Failed { reason: format!("{e:#}") }).await;
+                Ok(())
+            }
+        }
+    }
+
+    /// Announces the new index once songs stop arriving, so a batch is one refresh on the PCs.
+    fn publish_soon(&self, library: &Arc<Library>) {
+        let count = library.put_count.fetch_add(1, Ordering::AcqRel) + 1;
+        let (node, library) = (self.clone(), library.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(PUBLISH_AFTER_PUT).await;
+            if library.put_count.load(Ordering::Acquire) == count
+                && let Err(e) = node.rescan().await
+            {
+                tracing::warn!("publishing the index after added songs: {e:#}");
+            }
+        });
     }
 
     async fn refuse_read(&self, send: &mut SendStream, e: ServeError) -> Result<()> {
@@ -276,9 +373,99 @@ impl Node {
         }
     }
 
+    /// Sends a song to the phone's library (PLAN.md §13), reading it from `file`. `sample`
+    /// and `hash` are its sample hash and whole-file BLAKE3. Stops on `cancel`, or when the
+    /// phone takes nothing for a minute; `progress` gets the bytes sent so far.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn put_track(&self, name: &str, size: u64, sample: [u8; 32], hash: [u8; 32], file: tokio::fs::File, cancel: &AtomicBool, progress: impl Fn(u64)) -> Result<PutReply> {
+        let (_, conn) = self.library_peer().ok_or_else(|| anyhow!("The phone isn't connected."))?;
+        let result = self.put_on(&conn, name, size, sample, hash, file, cancel, progress).await;
+        // A connection replaced by a newer one (both sides redialling) or cut off.
+        result.map_err(|e| if conn.close_reason().is_some() && !cancel.load(Ordering::Acquire) { e.context(ConnectionLost) } else { e })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn put_on(&self, conn: &Connection, name: &str, size: u64, sample: [u8; 32], hash: [u8; 32], mut file: tokio::fs::File, cancel: &AtomicBool, progress: impl Fn(u64)) -> Result<PutReply> {
+        use tokio::io::AsyncReadExt;
+        let (mut send, mut recv) = conn.open_bi().await?;
+        proto::write_msg(&mut send, &StreamReq::Put { name: name.to_owned(), size, sample, hash }).await?;
+        // An older phone can't decode `Put` and closes the stream.
+        match proto::read_msg::<_, StreamResp>(&mut recv).await {
+            Ok(Some(StreamResp::Ready)) => {}
+            Ok(Some(StreamResp::AlreadyThere { track })) => return Ok(PutReply::AlreadyThere(track)),
+            Ok(Some(StreamResp::Refused { reason })) => bail!(reason),
+            Ok(Some(StreamResp::Failed { reason })) => bail!(reason),
+            Ok(Some(other)) => bail!("unexpected answer {other:?}"),
+            Err(e) if conn.close_reason().is_some() => return Err(e),
+            Ok(None) | Err(_) => bail!(PUT_UNSUPPORTED),
+        }
+        let mut buf = vec![0; BLOCK as usize];
+        let mut sent = 0;
+        while sent < size {
+            if cancel.load(Ordering::Acquire) {
+                let _ = send.reset(0u32.into());
+                bail!("Cancelled.");
+            }
+            let n = file.read(&mut buf[..(size - sent).min(BLOCK) as usize]).await?;
+            if n == 0 {
+                bail!("The file got shorter while it was being sent.");
+            }
+            tokio::time::timeout(PUT_STALL, send.write_all(&buf[..n])).await.map_err(|_| anyhow!("The phone stopped taking the song."))??;
+            sent += n as u64;
+            progress(sent);
+        }
+        send.finish()?;
+        // The phone verifies, places and scans the file before answering.
+        match tokio::time::timeout(Duration::from_secs(120), proto::read_msg::<_, StreamResp>(&mut recv)).await {
+            Ok(Ok(Some(StreamResp::Saved { track, rev }))) => Ok(PutReply::Saved(track, rev)),
+            Ok(Ok(Some(StreamResp::Failed { reason }))) => bail!(reason),
+            Ok(Ok(other)) => bail!("unexpected answer {other:?}"),
+            Ok(Err(e)) => Err(e.context("The phone didn't confirm the song.")),
+            Err(_) => bail!("The phone didn't confirm the song."),
+        }
+    }
+
     /// Starts reading `start..end` of a track at `rev`. Dropping the stream cancels it.
     pub async fn read_range(&self, track: [u8; 16], rev: u64, start: u64, end: u64) -> Result<ReadStream> {
         let (send, recv) = self.request(&StreamReq::Read { track, rev, start, end }).await?;
         Ok(ReadStream { recv, _send: send })
     }
+}
+
+/// Reads `size` bytes from a sender into `file`, writing on a blocking thread, and returns
+/// their BLAKE3. Fails if the sender stops early or goes quiet for `PUT_STALL`.
+async fn receive_into(recv: &mut RecvStream, file: std::fs::File, size: u64) -> Result<[u8; 32]> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(4);
+    let writer = tokio::task::spawn_blocking(move || -> Result<[u8; 32]> {
+        let mut file = file;
+        let mut hasher = blake3::Hasher::new();
+        let mut written = 0;
+        while let Some(chunk) = rx.blocking_recv() {
+            hasher.update(&chunk);
+            file.write_all(&chunk)?;
+            written += chunk.len() as u64;
+        }
+        if written != size {
+            bail!("The PC stopped sending the song.");
+        }
+        file.sync_all()?;
+        Ok(*hasher.finalize().as_bytes())
+    });
+    let mut left = size;
+    let read = async {
+        while left > 0 {
+            let mut chunk = vec![0; left.min(BLOCK) as usize];
+            tokio::time::timeout(PUT_STALL, recv.read_exact(&mut chunk)).await.map_err(|_| anyhow!("The PC stopped sending the song."))??;
+            left -= chunk.len() as u64;
+            if tx.send(chunk).await.is_err() {
+                break;
+            }
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    drop(tx);
+    let hash = writer.await?;
+    read?;
+    hash
 }

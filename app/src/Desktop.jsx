@@ -3,13 +3,13 @@ import {
   ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronLeft, Disc3, Ellipsis, Flame, Heart, History, Keyboard, ListEnd, ListMusic,
   ListPlus, Loader2, Music2, Pause, Pencil, Play, Plus, Repeat, Repeat1, Search, Shuffle, SkipBack, SkipForward, Smartphone,
   Sparkles, Trash2, TrendingUp, Users, Volume1, Volume2, VolumeX, X, HardDriveDownload, GripVertical, EyeOff, Eye, Folder, FolderX,
-  Download, MicVocal, FolderOpen, CircleCheck, CircleAlert,
+  Download, MicVocal, FolderOpen, CircleCheck, CircleAlert, Upload, FileAudio, FolderPlus,
 } from 'lucide-react';
 import { errorText, music, on, useArt } from './api.mjs';
 import {
   SONG_SORTS, albumKey, formatLength, formatQuality, formatTime, groupAlbums, groupArtists, matcher, sortSongs, sortTracks, tracksFor,
 } from './library.mjs';
-import { ownWindowControls } from './platform.mjs';
+import { onFileDrop, ownWindowControls } from './platform.mjs';
 import WindowControls from './WindowControls.jsx';
 import Devices from './Devices.jsx';
 import Lyrics, { CoverGlow } from './Lyrics.jsx';
@@ -83,6 +83,11 @@ export default function Desktop() {
     openAlbum: key => go({ name: 'album', key, back: view }),
     openArtist: name => go({ name: 'artist', key: name.toLowerCase() }),
     download: list => run('download', { ids: ids(list) }),
+    // Songs from this PC into the phone's library (PLAN.md §13): picked, or dropped paths.
+    addToPhone: async params => {
+      const r = await run('addToPhone', params);
+      if (r && !r.queued) setError(r.skipped ? 'None of those files are songs the phone can play.' : '');
+    },
     hide: async list => { await run('hide', { ids: ids(list) }); loadLibrary(); loadLists(); },
     unhide: async list => { await run('unhide', { ids: ids(list) }); loadLibrary(); loadLists(); },
     setFolder: async (folder, hidden) => { await run('setFolderHidden', { folder, hidden }); loadLibrary(); loadLists(); },
@@ -90,6 +95,22 @@ export default function Desktop() {
     currentId: current?.id,
     playing: player?.playing,
   };
+
+  // Songs dropped on the window from the file manager go to the phone (PLAN.md §13).
+  const [dropping, setDropping] = useState(false);
+  const addRef = useRef(actions.addToPhone);
+  addRef.current = actions.addToPhone;
+  useEffect(() => onFileDrop((type, paths) => {
+    setDropping(type === 'enter');
+    if (type === 'drop') addRef.current({ paths });
+  }), []);
+  // A file dropped where nothing takes it must not open in the window.
+  useEffect(() => {
+    const stop = e => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); };
+    addEventListener('dragover', stop);
+    addEventListener('drop', stop);
+    return () => { removeEventListener('dragover', stop); removeEventListener('drop', stop); };
+  }, []);
 
   // Keyboard shortcuts (the ? sheet lists them).
   const playerRef = useRef(player);
@@ -218,6 +239,7 @@ export default function Desktop() {
         {navItem(isView('artists') || isView('artist'), Users, 'Artists', () => go({ name: 'artists' }))}
         {navItem(isView('folders'), Folder, 'Folders', () => go({ name: 'folders' }))}
         {hiddenTracks.length > 0 && navItem(isView('hidden'), EyeOff, 'Hidden', () => go({ name: 'hidden' }), <span className="count">{hiddenTracks.length}</span>)}
+        {navItem(false, Upload, 'Add to phone', e => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); setMenu({ at: { x: r.left + 12, y: r.bottom }, addToPhone: true }); })}
         <div className="sidebar-foot">
           {remote && <span title="Songs you’ve played stay here, so they start at once and play without the phone. When it’s full, the songs played longest ago make room.">{(remote.cacheBytes / 1e9).toFixed(1)} of {(remote.cacheLimit / 1e9).toFixed(1)} GB cached</span>}
         </div>
@@ -234,6 +256,7 @@ export default function Desktop() {
         onOpenAlbum={() => current && actions.openAlbum(albumKey(current))} onQueue={() => setQueueOpen(o => !o)}
         onLyrics={() => (view.name === 'lyrics' ? go(view.back ?? { name: 'songs' }) : go({ name: 'lyrics', back: view }))} />
       <DownloadsCard run={run} />
+      {dropping && <div className="drop-hint" aria-hidden="true"><Upload size={40} strokeWidth={1.5} /><strong>Drop to add to the phone</strong><small>Songs go to Music/music-stream on the phone</small></div>}
 
       {menu && <TrackMenu menu={menu} lists={lists} actions={actions} run={run} reload={loadLists} onNew={tracks => setNaming({ tracks })}
         onRenamePlaylist={pl => setNaming({ playlist: pl })} onOpenPlaylist={id => go({ name: 'playlist', id })} onClose={() => setMenu(null)} />}
@@ -473,7 +496,7 @@ function TrackMenu({ menu, lists, actions, run, reload, onNew, onRenamePlaylist,
   const ref = useRef(null);
   const [sub, setSub] = useState(false);
   useEffect(() => { ref.current?.querySelector('button')?.focus(); }, []);
-  const { at, tracks = [], extra, playlist } = menu;
+  const { at, tracks = [], extra, playlist, addToPhone } = menu;
   const style = { left: Math.min(at.x, innerWidth - 250), top: Math.min(at.y, innerHeight - 330) };
   const item = (Icon, label, onSelect, cls = '') => (
     <button type="button" role="menuitem" className={cls} onClick={e => { e.stopPropagation(); onClose(); onSelect(); }}>
@@ -484,7 +507,10 @@ function TrackMenu({ menu, lists, actions, run, reload, onNew, onRenamePlaylist,
   return (
     <div ref={ref} className="menu" role="menu" style={style} onClick={e => e.stopPropagation()}
       onKeyDown={e => { if (e.key === 'Escape') onClose(); }}>
-      {playlist ? <>
+      {addToPhone ? <>
+        {item(FileAudio, 'Choose songs…', () => actions.addToPhone({}))}
+        {item(FolderPlus, 'Choose a folder…', () => actions.addToPhone({ folder: true }))}
+      </> : playlist ? <>
         {item(Play, 'Open', () => onOpenPlaylist(playlist.id))}
         {item(Pencil, 'Rename', () => onRenamePlaylist(playlist))}
         {item(Trash2, 'Delete', async () => {
@@ -638,38 +664,57 @@ function DownloadsCard({ run }) {
   }, []);
   const jobs = d?.jobs ?? [];
   if (!jobs.length) return null;
-  const waiting = jobs.filter(j => j.state === 'queued' || j.state === 'saving');
-  const saved = jobs.filter(j => j.state === 'saved');
-  const failed = jobs.filter(j => j.state === 'failed');
-  const current = jobs.find(j => j.state === 'saving');
-  const total = jobs.reduce((n, j) => n + j.total, 0) || 1;
-  const done = jobs.reduce((n, j) => n + (j.state === 'saved' ? j.total : j.state === 'saving' ? j.done : 0), 0);
+  const down = jobs.filter(j => j.kind === 'download');
+  const up = jobs.filter(j => j.kind === 'upload');
   const where = d.folder.split(/[\\/]/).slice(-2).join('/');
   return (
     <aside className="downloads" aria-live="polite">
-      {waiting.length ? <>
-        <div className="downloads-row">
-          <Download size={16} className="accent" aria-hidden="true" />
-          <strong>Saving {saved.length + 1} of {saved.length + waiting.length} {saved.length + waiting.length === 1 ? 'song' : 'songs'} to this PC</strong>
-          <button type="button" className="small" onClick={() => run('cancelDownloads')}>Cancel</button>
-        </div>
-        <div className="downloads-bar"><span style={{ width: `${(done / total) * 100}%` }} /></div>
-        {current && <small className="downloads-now">{current.title} · {Math.round((current.done / Math.max(1, current.total)) * 100)}%</small>}
-      </> : <>
-        <div className="downloads-row">
-          {failed.length ? <CircleAlert size={16} className="danger" aria-hidden="true" /> : <CircleCheck size={16} className="ok" aria-hidden="true" />}
-          <strong>{saved.length ? `Saved ${saved.length} ${saved.length === 1 ? 'song' : 'songs'} to ${where}` : 'Nothing was saved'}</strong>
-          <IconButton icon={X} label="Dismiss" onClick={() => run('clearDownloads')} />
-        </div>
-        {failed.length > 0 && <small className="downloads-failed" title={failed.map(f => `${f.title}: ${f.error}`).join('\n')}>
-          {failed.length} couldn’t be saved: {failed[0].error}
-          <button type="button" className="link" onClick={() => run('download', { ids: failed.map(f => f.id) })}>Try again</button>
-        </small>}
-        {saved.length > 0 && <button type="button" className="small" onClick={() => run('showDownload', { path: saved.length === 1 ? saved[0].path : null })}>
-          <FolderOpen size={14} /> Show in folder</button>}
-      </>}
+      {down.length > 0 && <Transfers jobs={down} kind="download" run={run} icon={Download}
+        doing={n => `Saving ${n} to this PC`} done={n => `Saved ${n} to ${where}`} none="Nothing was saved"
+        retry={failed => run('download', { ids: failed.map(f => f.id) })}
+        extra={saved => <button type="button" className="small" onClick={() => run('showDownload', { path: saved.length === 1 ? saved[0].path : null })}>
+          <FolderOpen size={14} /> Show in folder</button>} />}
+      {up.length > 0 && <Transfers jobs={up} kind="upload" run={run} icon={Upload}
+        doing={n => `Adding ${n} to the phone`} done={n => `Added ${n} to the phone`} none="Nothing was added"
+        retry={failed => run('addToPhone', { paths: failed.map(f => f.path) })} />}
     </aside>
   );
+}
+
+const songs = n => `${n} ${n === 1 ? 'song' : 'songs'}`;
+
+/** One direction of the transfer queue: progress while it runs, a summary when it's done. */
+function Transfers({ jobs, kind, run, icon: Icon, doing, done: doneText, none, retry, extra }) {
+  const waiting = jobs.filter(j => j.state === 'queued' || j.state === 'saving');
+  const saved = jobs.filter(j => j.state === 'saved');
+  const already = jobs.filter(j => j.state === 'alreadyThere');
+  const failed = jobs.filter(j => j.state === 'failed');
+  const current = jobs.find(j => j.state === 'saving');
+  const finished = saved.length + already.length;
+  const total = jobs.reduce((n, j) => n + j.total, 0) || 1;
+  const done = jobs.reduce((n, j) => n + (j.state === 'saved' || j.state === 'alreadyThere' ? j.total : j.state === 'saving' ? j.done : 0), 0);
+  if (waiting.length) return <div className="transfer">
+    <div className="downloads-row">
+      <Icon size={16} className="accent" aria-hidden="true" />
+      <strong>{doing(`${finished + 1} of ${songs(finished + waiting.length)}`)}</strong>
+      <button type="button" className="small" onClick={() => run('cancelDownloads', { kind })}>Cancel</button>
+    </div>
+    <div className="downloads-bar"><span style={{ width: `${(done / total) * 100}%` }} /></div>
+    {current && <small className="downloads-now">{current.title} · {Math.round((current.done / Math.max(1, current.total)) * 100)}%</small>}
+  </div>;
+  return <div className="transfer">
+    <div className="downloads-row">
+      {failed.length ? <CircleAlert size={16} className="danger" aria-hidden="true" /> : <CircleCheck size={16} className="ok" aria-hidden="true" />}
+      <strong>{saved.length ? doneText(songs(saved.length)) : already.length ? `The phone already had ${already.length === 1 ? 'it' : 'them'}` : none}</strong>
+      <IconButton icon={X} label="Dismiss" onClick={() => run('clearDownloads', { kind })} />
+    </div>
+    {saved.length > 0 && already.length > 0 && <small className="downloads-now">{songs(already.length)} {already.length === 1 ? 'was' : 'were'} already there</small>}
+    {failed.length > 0 && <small className="downloads-failed" title={failed.map(f => `${f.title}: ${f.error}`).join('\n')}>
+      {failed.length} couldn’t be {kind === 'download' ? 'saved' : 'added'}: {failed[0].error}
+      <button type="button" className="link" onClick={() => retry(failed)}>Try again</button>
+    </small>}
+    {saved.length > 0 && extra?.(saved)}
+  </div>;
 }
 
 function PlayerBar({ player, track, run, actions, queueOpen, lyricsOpen, onOpenAlbum, onQueue, onLyrics }) {

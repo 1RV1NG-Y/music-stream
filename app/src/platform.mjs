@@ -60,3 +60,21 @@ export async function scanQrCode() {
   return (await scan({ formats: [Format.QRCode], windowed: false })).content;
 }
 scanQrCode.available = isTauri() && isAndroid();
+
+/**
+ * Desktop: files dropped on the window from the file manager, with their paths. `handler`
+ * gets 'enter' (with paths), 'leave' and 'drop' (with paths). On Windows the native drop is
+ * off (it would block in-page drag and drop), so nothing arrives there. Returns an
+ * unsubscribe function.
+ */
+export function onFileDrop(handler) {
+  if (!desktopTauri()) return () => {};
+  const off = import('@tauri-apps/api/webview').then(({ getCurrentWebview }) =>
+    getCurrentWebview().onDragDropEvent(e => {
+      const { type, paths } = e.payload;
+      if (type === 'enter' && paths?.length) handler('enter', paths);
+      else if (type === 'leave') handler('leave');
+      else if (type === 'drop' && paths?.length) handler('drop', paths);
+    }));
+  return () => { off.then(f => f()); };
+}

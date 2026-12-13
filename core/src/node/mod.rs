@@ -3,7 +3,7 @@
 mod stream;
 mod userdata;
 
-pub use stream::{IndexReply, ReadEvent, ReadStream};
+pub use stream::{ConnectionLost, IndexReply, PutReply, ReadEvent, ReadStream};
 
 use std::{
     collections::{HashMap, HashSet},

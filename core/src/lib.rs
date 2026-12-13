@@ -13,7 +13,7 @@ pub mod store;
 pub mod views;
 
 pub use iroh::EndpointId;
-pub use node::{DeviceStatus, Event, IndexReply, Invite, Node, NodeConfig, Outgoing, PairResult, ReadEvent, ReadStream, Status};
+pub use node::{DeviceStatus, Event, IndexReply, Invite, Node, NodeConfig, Outgoing, PairResult, PutReply, ConnectionLost, ReadEvent, ReadStream, Status};
 
 /// UDP port devices listen on (Bits uses 47100 and reader-sync 47110, so all can run at once).
 pub const DEFAULT_PORT: u16 = 47120;

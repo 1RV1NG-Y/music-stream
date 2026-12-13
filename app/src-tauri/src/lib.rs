@@ -102,6 +102,7 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec![background::BACKGROUND_ARG])))
+        .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol("art", desktop::art_protocol);
     #[cfg(mobile)]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());

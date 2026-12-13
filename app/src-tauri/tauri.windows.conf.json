@@ -10,6 +10,7 @@
         "minWidth": 360,
         "minHeight": 480,
         "create": false,
+        "dragDropEnabled": false,
         "backgroundColor": "#000000"
       }
     ]

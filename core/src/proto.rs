@@ -38,6 +38,10 @@ pub enum StreamReq {
     Art { hash: [u8; 32] },
     /// A track's lyrics (answered with `Have` and UTF-8 text, or `Missing`).
     Lyrics { track: [u8; 16] },
+    /// A song to add to the library (PLAN.md §13): the file's name, size, sample hash (as
+    /// in its fingerprint) and BLAKE3 of the whole file. After `Ready`, the requester sends
+    /// `size` bytes, then finishes its side. New variants go last, so older ones still decode.
+    Put { name: String, size: u64, sample: [u8; 32], hash: [u8; 32] },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -54,6 +58,13 @@ pub enum StreamResp {
     Changed { rev: u64, size: u64 },
     Missing,
     Refused { reason: String },
+    /// Send the song's bytes.
+    Ready,
+    /// The library already has this song; nothing is sent.
+    AlreadyThere { track: [u8; 16] },
+    /// The song is in the library now, as this track at this rev.
+    Saved { track: [u8; 16], rev: u64 },
+    Failed { reason: String },
 }
 
 #[derive(Debug, Serialize, Deserialize)]

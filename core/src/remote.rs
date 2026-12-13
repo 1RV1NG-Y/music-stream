@@ -12,7 +12,7 @@ use std::{
         Arc, Condvar, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, Result};
@@ -20,7 +20,7 @@ use serde::Serialize;
 use tokio::sync::{Notify, broadcast};
 
 use crate::{
-    Event, IndexReply, Node, ReadEvent,
+    Event, IndexReply, Node, PutReply, ReadEvent,
     library::{ArtHash, Index, Track, TrackId, hex},
     proto::BLOCK,
     store::write_atomic,
@@ -31,6 +31,12 @@ pub const INTERRUPTED: &str = "interrupted";
 
 pub const DEFAULT_CACHE_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+/// How long a song this PC added is copied into the cache under each new rev it gets.
+const SEED_FOR: Duration = Duration::from_secs(10 * 60);
+/// How long adding a song waits for the phone to reconnect after the connection dropped.
+const RECONNECT_WAIT: Duration = Duration::from_secs(15);
+/// A song this PC added to the phone: its size, sample hash, local path, and when.
+type Seed = (u64, [u8; 32], PathBuf, Instant);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +78,9 @@ struct Inner {
     error: Mutex<Option<String>>,
     read_errors: AtomicU64,
     lyrics: Mutex<HashMap<(TrackId, u64), Option<String>>>,
+    /// Songs just added to the phone, to copy into the cache once the index lists them:
+    /// the local file, with its size and sample hash.
+    seeds: Mutex<HashMap<TrackId, Seed>>,
 }
 
 #[derive(Clone)]
@@ -102,6 +111,7 @@ impl Remote {
             error: Mutex::new(None),
             read_errors: AtomicU64::new(0),
             lyrics: Mutex::default(),
+            seeds: Mutex::default(),
         }));
         tokio::spawn(remote.clone().refresh_loop());
         Ok(remote)
@@ -175,6 +185,8 @@ impl Remote {
                 tracing::info!(tracks = index.tracks.len(), generation = index.generation, "library index updated");
                 *self.0.index.lock().unwrap() = Some(Cached { hash, index: Arc::new(index) });
                 self.drop_stale();
+                let me = self.clone();
+                tokio::task::spawn_blocking(move || me.plant_seeds()).await?;
                 let _ = self.0.events.send(RemoteEvent::IndexChanged);
                 Ok(())
             }
@@ -279,6 +291,73 @@ impl Remote {
                 Err(e)
             }
         }
+    }
+
+    /// Adds a song from this PC to the phone's library (PLAN.md §13). A file the library
+    /// already has (same size and sample hash) isn't sent. Blocking.
+    pub fn add_to_phone(&self, path: &Path, cancel: &AtomicBool, progress: impl Fn(u64)) -> Result<PutReply> {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).context("not a file")?;
+        let mut file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let fp = crate::library::fingerprint(&file)?;
+        if let Some(t) = self.index().tracks.iter().find(|t| t.fp.size == fp.size && t.fp.sample == fp.sample) {
+            return Ok(PutReply::AlreadyThere(t.id));
+        }
+        let mut hasher = blake3::Hasher::new();
+        std::io::copy(&mut file, &mut hasher)?;
+        if cancel.load(Ordering::Acquire) {
+            anyhow::bail!("Cancelled.");
+        }
+        let hash = *hasher.finalize().as_bytes();
+        let node = &self.0.node;
+        let put = |file: &std::fs::File| -> Result<PutReply> {
+            let mut file = file.try_clone()?;
+            file.seek(SeekFrom::Start(0))?;
+            self.0.runtime.block_on(node.put_track(&name, fp.size, fp.sample, hash, tokio::fs::File::from_std(file), cancel, &progress))
+        };
+        let reply = match put(&file) {
+            // The connection dropped (often just replaced by a fresh one): ask once more on the
+            // next one. If the first try had arrived, the phone now says it's there.
+            Err(e) if e.downcast_ref::<crate::ConnectionLost>().is_some() => {
+                let deadline = Instant::now() + RECONNECT_WAIT;
+                while node.library_peer().is_none() && Instant::now() < deadline && !cancel.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                match put(&file).map_err(|again| again.context(e))? {
+                    PutReply::AlreadyThere(id) => PutReply::Saved(id, 0),
+                    saved => saved,
+                }
+            }
+            other => other?,
+        };
+        if let PutReply::Saved(id, _) = reply {
+            self.0.seeds.lock().unwrap().insert(id, (fp.size, fp.sample, path.to_owned(), Instant::now()));
+        }
+        Ok(reply)
+    }
+
+    /// Copies songs this PC added to the phone into the cache, once the index has them, so
+    /// they play without being fetched back. Matched by size and sample hash, not by rev:
+    /// Android touches a new file's metadata some time after it lands (seconds, on the S22),
+    /// which gives the same bytes a new rev. So a seed is kept for `SEED_FOR` and planted
+    /// again under each new rev in that time.
+    fn plant_seeds(&self) {
+        let index = self.index();
+        let mut seeds = self.0.seeds.lock().unwrap().clone();
+        seeds.retain(|_, (.., at)| at.elapsed() < SEED_FOR);
+        for (id, (size, sample, path, _)) in &seeds {
+            let Some(t) = index.tracks.iter().find(|t| t.id == *id) else { continue };
+            let dest = self.cache_path(id, t.rev);
+            if t.fp.size != *size || t.fp.sample != *sample || dest.exists() {
+                continue;
+            }
+            let part = dest.with_extension("part");
+            let copied = std::fs::copy(path, &part).ok().filter(|&n| n == t.size()).and_then(|_| std::fs::rename(&part, &dest).ok());
+            if copied.is_none() {
+                let _ = std::fs::remove_file(&part);
+            }
+        }
+        self.0.seeds.lock().unwrap().retain(|_, (.., at)| at.elapsed() < SEED_FOR);
+        self.evict();
     }
 
     // ---- Tracks ----------------------------------------------------------------------------

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronDown, ChevronLeft, Disc3, Ellipsis, Eye, EyeOff, Flame, Folder, FolderX, Heart,
   History, ListEnd, ListMusic, ListPlus, Loader2, MoreHorizontal, Music2, Pause, Play, Plus, RefreshCw, Repeat, Repeat1, Search,
-  Shuffle, SkipBack, SkipForward, Smartphone, Sparkles, Trash2, TrendingUp, Users, Wifi, X, MicVocal,
+  Shuffle, SkipBack, SkipForward, Smartphone, Sparkles, Trash2, TrendingUp, Users, Wifi, X, MicVocal, HardDriveDownload,
 } from 'lucide-react';
 import { devices, errorText, music, on, useArt } from './api.mjs';
 import { SONG_SORTS, albumKey, formatLength, formatTime, groupAlbums, groupArtists, matcher, sortSongs, sortTracks, tracksFor } from './library.mjs';
@@ -377,6 +377,12 @@ function MoreTab({ hiddenCount, onDevices, onOpen, onError }) {
     const timer = setInterval(load, 3000);
     return () => { off(); clearInterval(timer); };
   }, [load]);
+  const [accepts, setAccepts] = useState(null);
+  useEffect(() => { music('acceptsSongs').then(r => setAccepts(r.on), () => {}); }, []);
+  const switchAccepts = on => {
+    setAccepts(on);
+    music('setAcceptsSongs', { on }).catch(e => { setAccepts(!on); onError(errorText(e)); });
+  };
   const computers = (node?.devices ?? []).filter(d => !d.isSelf && !d.removed);
   const connected = computers.filter(d => d.connected);
   const scan = status?.lastScan;
@@ -408,6 +414,13 @@ function MoreTab({ hiddenCount, onDevices, onOpen, onError }) {
         <button type="button" className="m-pl-row" onClick={onDevices}>
           <span className="m-pl-icon"><Smartphone size={22} /></span><span className="m-row-text"><strong>Devices</strong><small>Pair a computer, see who’s connected</small></span>
         </button>
+        {accepts !== null && (
+          <label className="m-pl-row m-switch-row">
+            <span className="m-pl-icon"><HardDriveDownload size={22} /></span>
+            <span className="m-row-text"><strong>Songs from computers</strong><small>Let paired computers add songs to Music/music-stream</small></span>
+            <input type="checkbox" role="switch" checked={accepts} onChange={e => switchAccepts(e.target.checked)} />
+          </label>
+        )}
         {androidSyncControls.available && (
           <button type="button" className="m-pl-row" onClick={() => androidSyncControls().catch(e => onError(errorText(e)))}>
             <span className="m-pl-icon"><Wifi size={22} /></span><span className="m-row-text"><strong>Background serving</strong><small>Keep serving with the screen off</small></span>

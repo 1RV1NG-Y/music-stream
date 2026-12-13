@@ -6,7 +6,10 @@ use std::{
     collections::{HashMap, HashSet},
     fs::File,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Instant,
 };
 
@@ -24,6 +27,39 @@ const SAMPLE: u64 = 64 * 1024;
 const ART_SIZE: u32 = 512;
 const AUDIO_EXTENSIONS: &[&str] = &["flac", "mp3", "m4a", "mp4", "aac", "ogg", "oga", "opus", "wav", "aif", "aiff"];
 const FOLDER_ART: &[&str] = &["cover.jpg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png"];
+
+/// Where songs added from a PC go (PLAN.md §13), under the first root.
+pub const INBOX: &str = "Music/music-stream";
+/// Songs being received, inside the inbox. A dot-folder, so scans skip it; files keep an
+/// audio extension, because Android refuses other names in `Music/` (§13 step 0).
+const STAGING: &str = ".incoming";
+/// The largest song a PC may add.
+pub const MAX_PUT: u64 = 2 * 1024 * 1024 * 1024;
+/// Space left free on the phone after adding a song.
+const FREE_FLOOR: u64 = 1024 * 1024 * 1024;
+/// Present in the library folder when paired PCs may not add songs.
+const REFUSE_SONGS: &str = "refuse-songs";
+
+/// Whether a file name has an extension the library plays.
+pub fn is_audio_name(name: &str) -> bool {
+    Path::new(name).extension().and_then(|x| x.to_str()).is_some_and(|x| AUDIO_EXTENSIONS.contains(&x.to_ascii_lowercase().as_str()))
+}
+
+/// A file or folder name that's valid on Windows, Linux and Android.
+pub fn safe_name(name: &str, fallback: &str) -> String {
+    let cleaned: String = name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
+    let cleaned = cleaned.trim().trim_end_matches(['.', ' ']).trim_start_matches('.').to_owned();
+    if cleaned.is_empty() { fallback.to_owned() } else { cleaned }
+}
+
+/// What the phone says to a PC that wants to add a song (PLAN.md §13).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PutCheck {
+    Go,
+    /// The library already has a file with this size and sample hash.
+    AlreadyThere(TrackId),
+    Refused(String),
+}
 
 /// A folder tree that counts as library, with the storage volume it lives on (its name is
 /// part of every track id, PLAN.md §3).
@@ -283,6 +319,14 @@ pub struct Library {
     open: Mutex<HashMap<(TrackId, u64), OpenFile>>,
     /// One scan at a time.
     scan_lock: Mutex<()>,
+    /// One song received at a time.
+    pub put_lock: tokio::sync::Mutex<()>,
+    /// Counts songs received, to publish the index once after a batch.
+    pub put_count: AtomicU64,
+    free_floor: AtomicU64,
+    /// Songs placed since the last scan, as (size, sample, id), so one sent twice before
+    /// the index has it is still found.
+    placed: Mutex<Vec<(u64, [u8; 32], TrackId)>>,
 }
 
 /// Why a track can't be served at the rev asked for.
@@ -311,6 +355,10 @@ impl Library {
             state: Mutex::new(State { snapshot: Snapshot::new(index), scanning: false, last_scan: None, last_scan_at: None, error: None }),
             open: Mutex::default(),
             scan_lock: Mutex::new(()),
+            put_lock: tokio::sync::Mutex::new(()),
+            put_count: AtomicU64::new(0),
+            free_floor: AtomicU64::new(FREE_FLOOR),
+            placed: Mutex::default(),
         })
     }
 
@@ -362,6 +410,119 @@ impl Library {
         Some(track.path.split('/').fold(root.path.clone(), |p, part| p.join(part)))
     }
 
+    // ---- Songs added from a PC (PLAN.md §13) -------------------------------------------
+
+    /// Whether paired PCs may add songs (on unless switched off).
+    pub fn accepts_songs(&self) -> bool {
+        !self.dir.join(REFUSE_SONGS).exists()
+    }
+
+    pub fn set_accepts_songs(&self, on: bool) -> Result<()> {
+        let flag = self.dir.join(REFUSE_SONGS);
+        if on {
+            match std::fs::remove_file(&flag) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        } else {
+            std::fs::write(&flag, b"")?;
+        }
+        Ok(())
+    }
+
+    /// Space to leave free after a song (tests lower or raise it).
+    pub fn set_free_floor(&self, bytes: u64) {
+        self.free_floor.store(bytes, Ordering::Relaxed);
+    }
+
+    fn inbox(&self) -> Option<PathBuf> {
+        self.roots.first().map(|r| r.path.join(INBOX))
+    }
+
+    /// Whether a song a PC offers can come in. Blocking (reads free space).
+    pub fn check_put(&self, name: &str, size: u64, sample: &[u8; 32]) -> PutCheck {
+        if !self.accepts_songs() {
+            return PutCheck::Refused("Adding songs is switched off on the phone.".into());
+        }
+        if let Some(t) = self.index().tracks.iter().find(|t| t.fp.size == size && &t.fp.sample == sample) {
+            return PutCheck::AlreadyThere(t.id);
+        }
+        if let Some(&(.., id)) = self.placed.lock().unwrap().iter().find(|(s, x, _)| *s == size && x == sample) {
+            return PutCheck::AlreadyThere(id);
+        }
+        if !is_audio_name(name) {
+            return PutCheck::Refused("The phone doesn't play this kind of file.".into());
+        }
+        if size > MAX_PUT {
+            return PutCheck::Refused("The song is too large (over 2 GB).".into());
+        }
+        let Some(inbox) = self.inbox() else { return PutCheck::Refused("This device has no music folder.".into()) };
+        // The inbox may not exist yet: measure the nearest folder that does.
+        let free = free_space(inbox.ancestors().find(|p| p.exists()).unwrap_or(&inbox));
+        if free < size.saturating_add(self.free_floor.load(Ordering::Relaxed)) {
+            return PutCheck::Refused("The phone is nearly full.".into());
+        }
+        PutCheck::Go
+    }
+
+    /// Creates the file a song is received into. Blocking.
+    pub fn stage(&self, name: &str) -> Result<(File, PathBuf)> {
+        let dir = self.inbox().context("This device has no music folder.")?.join(STAGING);
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let ext = Path::new(name).extension().and_then(|x| x.to_str()).unwrap_or("flac").to_ascii_lowercase();
+        let path = dir.join(format!("{}.{ext}", hex(&rand::random::<[u8; 8]>())));
+        let file = File::options().write(true).create_new(true).open(&path).with_context(|| format!("creating {}", path.display()))?;
+        Ok((file, path))
+    }
+
+    /// Moves a received song from staging to `<inbox>/<album artist>/<album>/<name>` (from
+    /// its own tags; `name` only as the PC called the file), and returns its id and rev.
+    /// The next scan indexes it: a full scan per song would cost seconds each, and the rev
+    /// may change anyway, since Android touches a new file's metadata some time after it
+    /// lands. Blocking.
+    pub fn place(&self, staged: &Path, name: &str, size: u64, sample: [u8; 32]) -> Result<(TrackId, u64)> {
+        use lofty::prelude::*;
+        let inbox = self.inbox().context("This device has no music folder.")?;
+        let tagged = lofty::read_from_path(staged).context("The file isn't a song the phone can read.")?;
+        let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
+        let text = |v: Option<std::borrow::Cow<'_, str>>| v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        let album_artist = tag.and_then(|t| t.get_string(lofty::tag::ItemKey::AlbumArtist)).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        let artist = album_artist.or_else(|| text(tag.and_then(|t| t.artist())));
+        let album = text(tag.and_then(|t| t.album()));
+        let dir = inbox.join(safe_name(artist.as_deref().unwrap_or(""), "Unknown artist")).join(safe_name(album.as_deref().unwrap_or(""), "Unknown album"));
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        // Only the last part of the PC's name, made safe: nothing from the PC picks the folder.
+        let file_name = safe_name(name.rsplit(['/', '\\']).next().unwrap_or(name), "song");
+        let ext = staged.extension().and_then(|x| x.to_str()).unwrap_or("flac");
+        let file_name = if is_audio_name(&file_name) { file_name } else { format!("{file_name}.{ext}") };
+        let stem = Path::new(&file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("song").to_owned();
+        let mut dest = dir.join(&file_name);
+        let mut n = 2;
+        while dest.exists() {
+            dest = dir.join(format!("{stem} ({n}).{ext}"));
+            n += 1;
+        }
+        let root = &self.roots[0];
+        let rel = dest.strip_prefix(&root.path)?.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+        let id = track_id(&root.volume, &rel);
+        std::fs::rename(staged, &dest).with_context(|| format!("saving {}", dest.display()))?;
+        // Saved from here on, whatever else happens: the rev is only informative.
+        self.placed.lock().unwrap().push((size, sample, id));
+        let rev = File::open(&dest).and_then(|f| fingerprint(&f)).map_or(0, |fp| fp.rev());
+        Ok((id, rev))
+    }
+
+    /// Deletes songs left half-received by a crash. Blocking.
+    pub fn clean_staging(&self) {
+        let Some(dir) = self.inbox().map(|d| d.join(STAGING)) else { return };
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for e in entries.flatten() {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        let _ = std::fs::remove_dir(&dir);
+    }
+
     /// Rescans the roots. Unchanged files (same `fstat`) keep their entry without being read.
     /// Blocking; call from a blocking thread.
     pub fn scan(&self) -> Result<ScanReport> {
@@ -383,6 +544,9 @@ impl Library {
                 if let Some(next) = next {
                     st.snapshot = Snapshot::new(next.clone());
                 }
+                // Placed songs this scan indexed are found in the index from now on.
+                let indexed: HashSet<TrackId> = st.snapshot.index.tracks.iter().map(|t| t.id).collect();
+                self.placed.lock().unwrap().retain(|(.., id)| !indexed.contains(id));
             }
             Err(e) => st.error = Some(format!("{e:#}")),
         }
@@ -618,6 +782,24 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(PathBuf, String)>) {
             }
         }
     }
+}
+
+/// Bytes free for this app on the file system holding `path`.
+#[cfg(unix)]
+fn free_space(path: &Path) -> u64 {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return 0 };
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c` is a valid C string and `st` a valid out-pointer.
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return 0;
+    }
+    st.f_bavail as u64 * st.f_frsize as u64
+}
+
+#[cfg(not(unix))]
+fn free_space(_: &Path) -> u64 {
+    u64::MAX
 }
 
 fn read_track(path: &Path, volume: &str, rel: &str, id: TrackId, dir: &Path, art_cache: &mut HashMap<[u8; 32], Option<ArtHash>>) -> Result<Track> {

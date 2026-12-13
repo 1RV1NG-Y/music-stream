@@ -266,3 +266,108 @@ async fn the_pc_gets_lyrics_and_saves_tracks() {
     assert_eq!(err.to_string(), "Cancelled.");
     assert_eq!(std::fs::read_dir(dirs[4].path()).unwrap().count(), 1, "only the saved track");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pc_adds_songs_to_the_phone() {
+    use musicstream_core::{PutReply, library};
+    let dirs: Vec<_> = (0..5).map(|_| tempfile::tempdir().unwrap()).collect();
+    let (music, local) = (dirs[3].path(), dirs[4].path());
+    write_flac(&music.join("old.flac"), "Old", 300_000, 9);
+    let tags = |title: &str| vec![format!("TITLE={title}"), "ARTIST=Band".into(), "ALBUM=Record".into()];
+    write_flac_with(&local.join("song.flac"), &tags("Song"), 1_200_000, 1);
+    std::fs::create_dir(local.join("other")).unwrap();
+    write_flac_with(&local.join("other/song.flac"), &tags("Song again"), 500_000, 2);
+    write_flac_with(&local.join("evil.flac"), &tags("Evil"), 200_000, 3);
+    write_flac_with(&local.join("bad.flac"), &tags("Bad"), 200_000, 4);
+    write_flac_with(&local.join("dropped.flac"), &tags("Dropped"), 900_000, 5);
+    std::fs::write(local.join("notes.txt"), "not a song").unwrap();
+
+    let phone = open(dirs[0].path(), "Phone", "android").await;
+    let lib = Arc::new(Library::open(dirs[0].path().join("music"), vec![Root { volume: "external_primary".into(), path: music.to_owned() }]).unwrap());
+    phone.serve_library(lib.clone());
+    let pc = open(dirs[1].path(), "PC", "linux").await;
+    pc.use_code(&phone.create_invite().unwrap().ticket).await.unwrap();
+    let remote = Remote::open(pc.clone(), dirs[2].path().to_owned()).unwrap();
+    wait_for("index arrives", || remote.index().tracks.len() == 1).await;
+    let add = |path: std::path::PathBuf| {
+        let r = remote.clone();
+        async move { tokio::task::spawn_blocking(move || r.add_to_phone(&path, &AtomicBool::new(false), |_| {})).await.unwrap() }
+    };
+    let inbox = music.join("Music/music-stream/Band/Record");
+
+    // Placed by its tags, byte-exact.
+    let PutReply::Saved(id, rev) = add(local.join("song.flac")).await.unwrap() else { panic!("not saved") };
+    assert_eq!(std::fs::read(inbox.join("song.flac")).unwrap(), std::fs::read(local.join("song.flac")).unwrap());
+    // Again before any index has it: the phone itself knows.
+    assert_eq!(add(local.join("song.flac")).await.unwrap(), PutReply::AlreadyThere(id));
+    // The same name for another song: " (2)".
+    let PutReply::Saved(..) = add(local.join("other/song.flac")).await.unwrap() else { panic!("not saved") };
+    assert!(inbox.join("song (2).flac").exists());
+
+    // The PC hears of the new index after the batch, and already has the song cached.
+    wait_for("index with the added songs", || remote.index().tracks.len() == 3).await;
+    assert_eq!(lib.track(&id).map(|t| t.rev), Some(rev));
+    wait_for("added song cached", || remote.cached().contains(&(id, rev))).await;
+    // Touched on the phone later (as Android does): a new rev, same bytes, cached again.
+    std::fs::File::options().write(true).open(inbox.join("song.flac")).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+    phone.rescan().await.unwrap();
+    wait_for("new rev in the index", || remote.index().tracks.iter().any(|t| t.id == id && t.rev != rev)).await;
+    let touched = remote.index().tracks.iter().find(|t| t.id == id).unwrap().rev;
+    wait_for("touched song cached again", || remote.cached().contains(&(id, touched))).await;
+
+    // The connection drops partway (as when both sides redial at once): asked again on the
+    // next connection, added once.
+    let (r, node) = (remote.clone(), pc.clone());
+    let path = local.join("dropped.flac");
+    let reply = tokio::task::spawn_blocking(move || {
+        let once = AtomicBool::new(false);
+        r.add_to_phone(&path, &AtomicBool::new(false), |_| {
+            if !once.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                node.library_peer().unwrap().1.close(0u32.into(), b"test");
+            }
+        })
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(matches!(reply, PutReply::Saved(..)), "{reply:?}");
+    assert_eq!(std::fs::read(inbox.join("dropped.flac")).unwrap(), std::fs::read(local.join("dropped.flac")).unwrap());
+    assert!(!inbox.join("dropped (2).flac").exists());
+
+    // A name from the PC never picks the folder.
+    let file = std::fs::File::open(local.join("evil.flac")).unwrap();
+    let fp = library::fingerprint(&file).unwrap();
+    let hash = *blake3::hash(&std::fs::read(local.join("evil.flac")).unwrap()).as_bytes();
+    let none = AtomicBool::new(false);
+    let reply = pc.put_track("../../../evil.flac", fp.size, fp.sample, hash, tokio::fs::File::from_std(file), &none, |_| {}).await.unwrap();
+    assert!(matches!(reply, PutReply::Saved(..)));
+    assert!(inbox.join("evil.flac").exists());
+
+    // Damaged on the way (the hash doesn't match): refused, and nothing is left.
+    let file = std::fs::File::open(local.join("bad.flac")).unwrap();
+    let fp = library::fingerprint(&file).unwrap();
+    let err = pc.put_track("bad.flac", fp.size, fp.sample, [0; 32], tokio::fs::File::from_std(file), &none, |_| {}).await.unwrap_err();
+    assert!(err.to_string().contains("damaged"), "{err:#}");
+    assert!(!inbox.join("bad.flac").exists());
+
+    // Cancelled: nothing is left either.
+    let path = local.join("bad.flac");
+    let r = remote.clone();
+    let err = tokio::task::spawn_blocking(move || r.add_to_phone(&path, &AtomicBool::new(true), |_| {})).await.unwrap().unwrap_err();
+    assert_eq!(err.to_string(), "Cancelled.");
+
+    // Refused before anything is sent.
+    let err = add(local.join("notes.txt")).await.unwrap_err();
+    assert!(err.to_string().contains("doesn't play"), "{err:#}");
+    lib.set_free_floor(u64::MAX / 4);
+    assert!(add(local.join("bad.flac")).await.unwrap_err().to_string().contains("nearly full"));
+    lib.set_free_floor(0);
+    lib.set_accepts_songs(false).unwrap();
+    assert!(add(local.join("bad.flac")).await.unwrap_err().to_string().contains("switched off"));
+    lib.set_accepts_songs(true).unwrap();
+
+    // No half-received files anywhere, and the library ends up with exactly the five songs.
+    let staging = music.join("Music/music-stream/.incoming");
+    wait_for("staging empty", || std::fs::read_dir(&staging).map_or(true, |d| d.count() == 0)).await;
+    wait_for("the last added song indexed", || lib.index().tracks.len() == 5).await;
+}

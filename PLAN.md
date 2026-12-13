@@ -618,7 +618,9 @@ the week.
 Decided:
 
 - Phone is the only library and server; the PC never holds the only copy of anything.
-- The reader-sync core is copied, not shared; files are not synced.
+- The reader-sync core is copied, not shared; files are not synced. (Adding songs from the
+  PC, §13, is a one-way, one-time copy that the user starts: the phone then owns the file like
+  any other, and nothing is kept in step afterwards.)
 - The index is a snapshot written only by the phone; Loro holds only user data.
 - Every read names a file revision; bytes are verified against it while being served.
 - Playlists and favorites hold the same kind of track reference, resolved by one rule (§3).
@@ -701,3 +703,208 @@ verified only after the device checklist in STATUS.md.
 **2026-10-29, user priorities after U1:** songs-first navigation; shuffle, repeat, keyboard
 and media keys; playlists and likes; automatic playlists like Spotify's *On Repeat* (§4 play
 history, §7).
+
+## 13. Adding songs from the PC (built 2026-12-13; the user waived review)
+
+The reverse of "Download to this PC": the user picks songs on the PC, and the PC sends them to
+the phone, where they become part of the library like any other file. It fits §1 and §10: the
+phone stays the only library, and the copy is one-way and one-time, started by the user. Once
+a song has arrived, the phone owns it and nothing is kept in step with the PC's original.
+Desktop only (Linux and Windows).
+
+### Step 0: can the app write into `Music/`? (a decision gate, like M0)
+
+Everything else depends on this, and nothing has checked it yet. The app holds only
+`READ_MEDIA_AUDIO`. Scoped storage should let an app create audio files in `Music/` without
+a new permission, but that is an assumption until it is measured. The check has to run as
+**the app's own uid**, because `adb shell` is a different user. So it is a debug command
+inside the app, run on the S22 (Android 16), that reports:
+
+1. creating `Music/music-stream/test/x.flac` by path from Rust, then writing, reading back and
+   deleting it;
+2. creating a temporary name in the same folder: `.x.flac.part` and `.x.flac` (dot-prefixed
+   names are skipped by the scan, `library.rs`; a name not ending in an audio extension may be
+   refused in an audio-only folder);
+3. renaming such a temporary file to `x.flac`, and renaming a file from the app's own
+   `Android/data/app.musicstream/files/` into `Music/`;
+4. after uninstalling and reinstalling the app, whether it can still overwrite or delete a
+   file it created before (ownership may be lost).
+
+**Passes** (1–3 work by path): the whole feature stays in Rust, like reading (§3).
+**Fails:** the fallback is MediaStore through Kotlin: insert a row in `Audio.Media` with
+`RELATIVE_PATH = Music/music-stream/…` and `IS_PENDING = 1`, open it with
+`openFileDescriptor(uri, "w")`, hand the raw descriptor to Rust (`detachFd()`), and set
+`IS_PENDING = 0` when the file is complete, or delete the row on failure. Rust
+already calls Kotlin through Tauri plugins (`PlayerPlugin`, `LanSyncPlugin`), but songs must
+arrive while only the service runs, with no activity or webview. So this can't be a plugin
+call: it needs a JNI call from Rust into an object the service holds.
+
+**Minimum Android version, per branch:** by path needs Android 11 (opening media files by
+real path, §3); MediaStore needs Android 10 (`IS_PENDING`). The app installs from Android 7
+(`minSdk 24`), so on older phones `Put` gets `Refused` ("needs Android 11"). The S22 runs
+Android 16.
+
+Either way, the result is written here before step 1 starts.
+
+**Result, 2026-12-13, S22 on Android 16, from the app's own uid: passes.** Creating,
+reading back, overwriting, renaming and deleting `.flac` files under
+`Music/music-stream/` by path all work. So do a dot-folder (`.staging/v.flac`) and renaming
+out of it. Names without an audio extension are refused (`.x.flac.part`, `y.part`:
+"Operation not permitted"). The app's own `Android/data/app.musicstream/files` can't even
+be created by path (permission denied). `statvfs` works (97 GB free). So the feature stays
+in Rust, staged as `Music/music-stream/.incoming/<random>.<ext>`. Not checked: ownership
+after an uninstall. It doesn't matter here, because the phone never overwrites or deletes a
+placed song (name clashes get " (2)").
+
+**Found while building:** Android touches a file that just landed in `Music/` (the media
+scanner, or the FUSE layer). Its ctime moves 5–30 ms after the write, and again seconds
+later, and each touch is a new rev with the same bytes. Waiting for the metadata to stay
+still for 300 ms didn't hold: the rev still changed a few seconds after that. So nothing
+relies on the rev in `Saved`:
+- The PC keeps what it sent (size, sample hash, local path) for 10 minutes. Whenever its
+  index shows that track under a rev it hasn't cached, with the same size and sample, it
+  copies the local file into the cache again under that rev (`remote.rs`, `plant_seeds`).
+- The phone doesn't index each song as it lands (a full scan took 2.9 s per song on the
+  S22). The debounced rescan indexes the batch. Until then the phone remembers what it placed
+  (size, sample, id), so the same song sent twice is still `AlreadyThere`.
+
+### Where songs go
+
+Decided: `Music/music-stream/<album artist>/<album>/<file name>`, the same layout as
+downloads on the PC (`downloads.rs`). The **phone** builds this path from tags it reads from
+the received file. It never uses a path or name from the PC as given. Names go through
+`safe_name`, which moves from `app/src-tauri/src/downloads.rs` into core so both sides share
+it. A name already taken by a different file gets " (2)", as in downloads.
+
+### Protocol (`StreamReq`, §5)
+
+One extra QUIC stream per song, PC → phone:
+
+```
+Put { name, size, sample, hash }          PC → phone  (name: the original file name, for its
+                                                       extension and as the fallback title)
+  ← Ready                                 go ahead
+  ← AlreadyThere { track }                already in the library (below); nothing is sent
+  ← Refused { reason }                    unpaired, adding switched off, unknown format,
+                                          too large, not enough space
+then the PC sends `size` bytes and finishes the stream
+  ← Saved { track, rev }                  written and verified: its id, and its rev as placed
+  ← Failed { reason }                     hash mismatch, write error, cut off
+```
+
+- **On the phone:** check the extension against `AUDIO_EXTENSIONS`; the size (at most 2 GiB;
+  the largest file in the library today is 142 MB); and free space (`statvfs`), keeping at
+  least 1 GiB free afterwards. Write to the temporary name that step 0 settles on, keeping
+  BLAKE3 of the whole file as it arrives. Then compare that hash with `hash`, read the tags
+  (lofty) to build the destination, rename, and rescan. A cut stream or a mismatch deletes the
+  temporary file, so a half-sent song never reaches the index. One `Put` at a time per PC.
+  Received bytes are written on blocking threads, not the async executor.
+- **Leftovers:** at startup the phone deletes temporary files left by a crash under
+  `Music/music-stream/`.
+- **Rescans:** the phone rescans and publishes the new index head 3 s after the last `Saved`
+  (debounced), so a batch causes one scan and one refresh on the PC. A song isn't browsable
+  on the PC until that head arrives. (Planned as a single-file index insert per song;
+  changed, see "Found while building" above.)
+- **One at a time:** a second `Put` waits for the first (`put_lock`), it isn't refused.
+- **A dropped connection** (often one side's connection replaced by the other's when both
+  redial at once) fails the stream mid-song. The PC tells this apart from an older phone by
+  the connection's close reason, and asks once more on the next connection (it waits up to
+  15 s for one). If the first try had arrived, the phone answers `AlreadyThere`, which then
+  counts as added. Seen on the S22 right after the PC started.
+- **An older phone build** can't decode `Put`, so the stream fails. The PC then shows "Update
+  music-stream on the phone to add songs." New variants go at the end of `StreamReq` and
+  `StreamResp`, so existing requests decode as before.
+- **Other apps:** a song added this way should also show up in Samsung Music and the like.
+  That needs `MediaScannerConnection.scanFile` from Kotlin (a nice-to-have, not part of v1).
+
+### Already on the phone?
+
+The index stores each file's size and sample hash: BLAKE3 of its first and last 64 KiB (§3
+File revisions). The PC computes the same for a local file. **Same size and same sample hash
+counts as already in the library**, and the phone answers `AlreadyThere`. It catches the usual case
+of a song that was downloaded from the phone or copied before. It doesn't catch the same song
+in another encoding or with different tags, and it isn't meant to: those are different files.
+The PC checks its cached index first and skips matches without asking the phone. The phone
+checks again, in case its index is newer.
+
+### On the PC
+
+- **"Add songs to phone…"** opens the system file picker (files or a folder; needs
+  `tauri-plugin-dialog`). This is the main route. Entry points: a sidebar button and the
+  Devices panel.
+- **Dropping files on the window** is a second route. Tauri's native file drop gives real
+  paths, and it is already on: the window is built from config (`lib.rs`, `background.rs`),
+  and `dragDropEnabled` defaults to true. But Tauri's own docs (`tauri-utils` config) say
+  turning it off "is required to use HTML5 drag and drop on the frontend on Windows". So
+  playlist and queue drag may **already be broken on Windows today**, and the user should
+  check. If it is, the fix comes first and separately: either drop stays off on Windows, or
+  reordering moves to pointer events, which work whether native drop is on or off.
+- **Folders** are walked for files with the supported extensions, skipping dot-names, as the
+  phone's scan does.
+- **Queue and card:** the same shape as downloads: one song at a time, in the background, with
+  progress, Cancel, Try again for failures, and a summary ("Added 12 songs to the phone; 3
+  were already there"). The card shows both directions at once.
+- **Cache:** after `Saved`, the PC already has the bytes, so it puts the file into its track
+  cache under the new id and rev. The song then plays at once with no fetch.
+- **Hidden folders:** if `Music/music-stream` is hidden (§4), added songs arrive hidden; the
+  summary says so.
+
+### On the phone
+
+- A **setting "Let paired PCs add songs"**, on by default: only already-paired
+  devices can ever connect. When it is off, `Put` gets `Refused`.
+- While songs arrive, the service notification shows "Receiving songs from <PC>".
+
+### Tests
+
+- **`core/tests/stream.rs`, two nodes over real QUIC:** a song put from the PC is byte-exact
+  on the phone, in the right folder, and in the index with the id from `Saved`. Also:
+  - a duplicate gets `AlreadyThere` and nothing is sent;
+  - a name clash gets " (2)";
+  - a cut stream and a hash mismatch leave no file and no index entry;
+  - not enough space and an unknown extension are refused before any bytes are sent;
+  - a name like `../../x.flac` lands safely inside `Music/music-stream`;
+  - with the setting off, the request is refused.
+- **On the S22:** step 0; then adding an album from Linux and from Windows, playing it on the
+  phone and on the PC, and a cancel partway through.
+
+### As built (2026-12-13)
+
+All of the above, with these differences:
+- **Entry point:** "Add to phone" in the desktop sidebar opens a menu: "Choose songs…" or
+  "Choose a folder…". There is no Devices-panel button.
+- **Drop:** on Linux only. On Windows, native file drop is now off
+  (`tauri.windows.conf.json`, `dragDropEnabled: false`), so the app's HTML5 drag (playlists,
+  queue) works there; Windows uses the picker.
+- **Not built (nice-to-haves):** the "Receiving songs from <PC>" notification on the phone;
+  a note in the summary when `Music/music-stream` is hidden; showing added songs in other
+  apps (MediaScanner).
+- **Phone setting:** "Songs from computers" under More, a switch, on by default (a
+  `refuse-songs` flag file in the library folder turns it off).
+- **Checked on the S22 from Linux:** a FLAC and an Opus song, a batch of three (50–75 ms each
+  once sent), the same song again (`AlreadyThere` from the phone's own list), a byte copy of a
+  cached song (`AlreadyThere` from the PC's index), all indexed after one rescan and cached on
+  the PC. Not yet checked by the user in the desktop UI, nor on Windows.
+
+### Decided by the user (2026-12-13)
+
+The user took the four proposals:
+
+1. **Destination folder:** `Music/music-stream/<album artist>/<album>/`.
+2. **Input:** the file picker as the main route, with drop where it doesn't break reordering.
+3. **Deleting from the PC:** not in v1. The phone stays the only place songs are removed. If
+   it's wanted later: only songs the app added itself, and with a confirmation.
+4. **The phone setting "Let paired PCs add songs":** on by default.
+
+### Work order
+
+0. The step 0 check on the S22, and its result recorded here.
+1. Core: `Put` in `proto.rs`, the phone side in `node/stream.rs` and `library.rs`
+   (temporary file, verify, place, single-file rescan, leftover cleanup), the PC side in
+   `remote.rs` (`put_track`, with the same watchdog and cancel as `save_track`), and
+   `safe_name` moved into core. The tests above.
+2. The Android write path that step 0 chose (by path in Rust, or MediaStore through a JNI
+   call into the service), and the phone setting.
+3. Desktop: the picker, the upload queue in `downloads.rs` (renamed for both directions), the
+   card, cache seeding; then drop, once the Windows check is done.
+4. STATUS.md, then Astra's review.

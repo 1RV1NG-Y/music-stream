@@ -3,7 +3,8 @@
 Read `PLAN.md` first (the agreed design; §8 is the work plan, §12 the review log). This file
 says what is done, what is verified, and exactly what is left, so work can resume from here.
 
-Last updated: 2026-11-08: downloads to the PC and synced lyrics (below); visualizer designs
+Last updated: 2026-12-13: adding songs from the PC to the phone is built (PLAN §13; the user
+waived review), checked on the S22 from Linux, not yet tried by the user. 2026-11-08: downloads to the PC and synced lyrics (below); visualizer designs
 in `design/visualizers.html` await polish. 2026-11-07: Opus support. The user has used the desktop, phone-player and
 hiding builds since 2026-10-30 on Linux, Windows (their own build) and the S22: all works as
 expected.
@@ -137,6 +138,21 @@ U1 cut-downs (as PLAN §8 says): whole-track cache instead of segment files; fol
 of MediaStore notifications (rescan every 5 min, on start, and on "Scan again"); no playlists,
 favorites, shuffle or repeat yet; no OS media keys yet.
 
+## Adding songs from the PC (PLAN §13, 2026-12-13)
+
+| Piece | Where | Verified by |
+|---|---|---|
+| Step 0: the app's own uid can create, rename, overwrite and delete audio files in `Music/` by path; names without an audio extension are refused, so staging is `Music/music-stream/.incoming/<random>.<ext>` | a temporary probe in `android.rs` (removed) | run on the S22 (PLAN §13 has the log) |
+| `Put` stream request: the phone checks the switch, duplicates (size + sample, in the index and among songs placed since the last scan), the extension, 2 GiB and free space (1 GiB kept); receives on a blocking thread with BLAKE3, a 60 s stall limit; places by the file's own tags in `Music/music-stream/<album artist>/<album>/`, " (2)" on a clash; deletes the staged file on any failure; cleans staging at start; rescans and publishes 3 s after the last song | `core/src/proto.rs`, `library.rs` (`check_put`, `stage`, `place`), `node/stream.rs` (`serve_put`, `put_track`) | `core/tests/stream.rs` `the_pc_adds_songs_to_the_phone`: byte-exact placement, `AlreadyThere` before any index has it, " (2)", `../../../evil.flac` stays in the inbox, a bad hash and a cancel leave nothing, `.txt` / nearly full / switched off refused before sending, a connection closed mid-song is retried once and the song lands once |
+| PC: fingerprint and full hash, skip what its own index already has, send, then copy the file into its track cache when the index lists it (matched by size + sample, re-copied under each new rev for 10 min, since Android changes a new file's rev seconds after it lands) | `core/src/remote.rs` (`add_to_phone`, `plant_seeds`) | same test, including a song touched on the phone after caching (new rev, cached again) |
+| Desktop: "Add to phone" in the sidebar (Choose songs… / Choose a folder…; folders walked for audio files); drop files on the window (Linux); a card per direction (progress, Cancel, Try again, "n were already there") | `app/src-tauri/src/downloads.rs`, `app/src/Desktop.jsx`, `platform.mjs` | builds; `folders_expand_to_their_songs`; not yet tried by the user |
+| Phone: "Songs from computers" switch under More, on by default | `android.rs`, `Phone.jsx` | builds; not yet tried by the user |
+
+Checked on the S22 from Linux through a temporary dev harness (removed): a FLAC, an Opus, a
+batch of three (50–75 ms per song), repeats answered `AlreadyThere`, all indexed and cached on
+the PC; test songs deleted afterwards. Not built: the phone's "Receiving songs" notification,
+a note when the inbox folder is hidden, and visibility in other apps (MediaScanner).
+
 ## M0: what's left (PLAN §8; after U1)
 
 1. **Baseline (user):** BubbleUPnP + VLC, phone locked in a pocket, ten tries on Linux, time
@@ -199,6 +215,13 @@ whether the 5 Ogg files are Vorbis or Opus. (They were Opus; supported since 202
 ## Known gaps / notes for whoever continues
 
 - Windows builds and releases: `.github/workflows` (the user's PR #1).
+- Windows still shows the system title bar (`tauri.windows.conf.json` keeps decorations);
+  Linux draws its own controls. Not yet checked on Windows: media keys and the SMTC panel,
+  "Show in folder" for downloads, and whether playlist and queue drag-to-reorder work.
+  Since 2026-12-13 `tauri.windows.conf.json` sets `dragDropEnabled: false` (Tauri's docs say
+  native file drop blocks HTML5 drag and drop on Windows), so reordering should work there
+  and dropping files to add them to the phone doesn't (the picker does). To be checked by the
+  user.
 - User preferences: no title bars on Linux apps (window controls in the app's own header);
   OLED black with orange accents; don't re-propose settled decisions; keep this file current
   after each step. Astra reviews progress against PLAN and this file.
