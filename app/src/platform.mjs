@@ -48,8 +48,8 @@ export async function readClipboard() {
   try { return await navigator.clipboard.readText(); } catch { return ''; }
 }
 
-/** Linux desktop: the window has no title bar, so the app draws its own controls. */
-export const ownWindowControls = () => isTauri() && !isAndroid() && /Linux/.test(navigator.userAgent);
+/** Desktop (Linux, Windows): the window has no title bar, so the app draws its own controls. */
+export const ownWindowControls = () => isTauri() && !isAndroid() && /Linux|Windows/.test(navigator.userAgent);
 
 /** Scans a QR code with the camera (Android). `scanQrCode.available` says whether it can. */
 export async function scanQrCode() {

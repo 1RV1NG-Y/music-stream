@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Copy, Minus, Square, X } from 'lucide-react';
 import { ownWindowControls } from './platform.mjs';
 
-/** Minimize, maximize/restore and close, drawn like the rest of the toolbar (Linux only). */
+/** Minimize, maximize/restore and close, drawn like the rest of the toolbar (desktop). */
 export default function WindowControls() {
   const [win, setWin] = useState(null);
   const [maximized, setMaximized] = useState(false);

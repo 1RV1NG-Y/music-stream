@@ -106,7 +106,7 @@ input[type='range']:disabled { cursor: default; opacity: 0.4; }
 .status-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
 .source.on .status-dot, .status-dot.on { background: var(--ok); box-shadow: 0 0 8px rgb(61 220 132 / 0.6); }
 
-/* Linux: the window has no title bar; these sit at the end of the top bar, in its style. */
+/* Desktop: the window has no title bar; these sit at the end of the top bar, in its style. */
 .window-controls { display: flex; align-items: center; gap: 2px; margin-left: 6px; padding-left: 10px; border-left: 1px solid var(--surface-3); height: 24px; }
 .window-control { width: 34px; height: 30px; min-height: 0; padding: 0; border: none; background: transparent; color: var(--muted); border-radius: 8px; }
 .window-control:hover:not(:disabled) { color: var(--text); background: var(--surface-2); }

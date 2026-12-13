@@ -47,8 +47,8 @@ Status: under active development. See [STATUS.md](STATUS.md) for what works toda
   ([iroh](https://github.com/n0-computer/iroh)). User data replicates with
   [Loro](https://loro.dev), carried by the phone between PCs that are never on at the same
   time (e.g. a dual-boot PC).
-- OLED black with orange accents. On Linux the app draws its own window controls (no system
-  title bar).
+- OLED black with orange accents. The desktop app draws its own window controls (no system
+  title bar) and still snaps and resizes like any window.
 
 ## Layout
 

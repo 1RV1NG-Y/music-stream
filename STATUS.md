@@ -3,7 +3,8 @@
 Read `PLAN.md` first (the agreed design; §8 is the work plan, §12 the review log). This file
 says what is done, what is verified, and exactly what is left, so work can resume from here.
 
-Last updated: 2026-12-13: adding songs from the PC to the phone is built (PLAN §13; the user
+Last updated: 2026-12-13: Windows drops its system title bar (below, Known gaps). Adding songs
+from the PC to the phone is built (PLAN §13; the user
 waived review), checked on the S22 from Linux, not yet tried by the user. 2026-11-08: downloads to the PC and synced lyrics (below); visualizer designs
 in `design/visualizers.html` await polish. 2026-11-07: Opus support. The user has used the desktop, phone-player and
 hiding builds since 2026-10-30 on Linux, Windows (their own build) and the S22: all works as
@@ -215,13 +216,18 @@ whether the 5 Ogg files are Vorbis or Opus. (They were Opus; supported since 202
 ## Known gaps / notes for whoever continues
 
 - Windows builds and releases: `.github/workflows` (the user's PR #1).
-- Windows still shows the system title bar (`tauri.windows.conf.json` keeps decorations);
-  Linux draws its own controls. Not yet checked on Windows: media keys and the SMTC panel,
+- Since 2026-12-13 Windows has no system title bar either (`decorations: false`): the app's
+  own minimize / maximize / close sit in its top bar, as on Linux. Tauri keeps it a normal
+  window: native resize edges (its hit-test windows), drag with Aero snap (the OS move loop),
+  double-click the top bar to maximize, Win+arrows. Not there: the Windows 11 snap-layout
+  flyout on hovering the maximize button (it needs the native button's hit test, which the
+  webview covers); dragging to the top of the screen and Win+Z still give snap layouts. To be
+  checked by the user. Not yet checked on Windows: media keys and the SMTC panel,
   "Show in folder" for downloads, and whether playlist and queue drag-to-reorder work.
   Since 2026-12-13 `tauri.windows.conf.json` sets `dragDropEnabled: false` (Tauri's docs say
   native file drop blocks HTML5 drag and drop on Windows), so reordering should work there
   and dropping files to add them to the phone doesn't (the picker does). To be checked by the
   user.
-- User preferences: no title bars on Linux apps (window controls in the app's own header);
+- User preferences: no visible system title bars on any OS (window controls in the app's own header; snapping and resizing must keep working);
   OLED black with orange accents; don't re-propose settled decisions; keep this file current
   after each step. Astra reviews progress against PLAN and this file.
