@@ -386,7 +386,8 @@ impl Node {
 
     #[allow(clippy::too_many_arguments)]
     async fn put_on(&self, conn: &Connection, name: &str, size: u64, sample: [u8; 32], hash: [u8; 32], mut file: tokio::fs::File, cancel: &AtomicBool, progress: impl Fn(u64)) -> Result<PutReply> {
-        use tokio::io::AsyncReadExt;
+        use tokio::io::{AsyncReadExt, AsyncSeekExt};
+        file.seek(std::io::SeekFrom::Start(0)).await?;
         let (mut send, mut recv) = conn.open_bi().await?;
         proto::write_msg(&mut send, &StreamReq::Put { name: name.to_owned(), size, sample, hash }).await?;
         // An older phone can't decode `Put` and closes the stream.

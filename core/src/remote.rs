@@ -303,6 +303,8 @@ impl Remote {
             return Ok(PutReply::AlreadyThere(t.id));
         }
         let mut hasher = blake3::Hasher::new();
+        // `fingerprint` moves the cursor on Windows (`seek_read`).
+        file.seek(SeekFrom::Start(0))?;
         std::io::copy(&mut file, &mut hasher)?;
         if cancel.load(Ordering::Acquire) {
             anyhow::bail!("Cancelled.");

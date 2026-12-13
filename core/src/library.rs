@@ -727,7 +727,8 @@ pub fn fingerprint(file: &File) -> std::io::Result<Fingerprint> {
     Ok(Fingerprint { size: stat.size, mtime: stat.mtime, ctime: stat.ctime, ino: stat.ino, sample: *h.finalize().as_bytes() })
 }
 
-/// Positional read that never uses or relies on the file cursor (PLAN.md §5).
+/// Positional read that doesn't rely on the file cursor (PLAN.md §5). On Windows it moves
+/// the cursor (`seek_read`), so rewind before reading the file sequentially.
 pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
     #[cfg(unix)]
     {
