@@ -149,3 +149,25 @@ export function lineAt(lines, ms) {
   }
   return found;
 }
+
+const normMatch = s => fold(s).replace(/[^a-z0-9]+/g, ' ').trim();
+const primaryArtist = s => normMatch((s || '').split(/[,;&]/)[0]);
+
+/** Normalized `"title\0artist"` lookup set for flagging catalog tracks already in the library. */
+export function libraryTrackKeys(tracks) {
+  const keys = new Set();
+  for (const t of tracks ?? []) {
+    const title = normMatch(t.title);
+    const artist = primaryArtist(t.artist);
+    if (title && artist) keys.add(`${title}\u0000${artist}`);
+  }
+  return keys;
+}
+
+/** Whether a catalog track appears to already exist in `keys` (built by `libraryTrackKeys`). */
+export function isInLibrary(remoteTrack, keys) {
+  if (!keys?.size) return false;
+  const title = normMatch(remoteTrack?.title);
+  const artist = primaryArtist(remoteTrack?.artist);
+  return !!(title && artist && keys.has(`${title}\u0000${artist}`));
+}

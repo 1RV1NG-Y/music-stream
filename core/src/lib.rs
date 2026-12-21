@@ -3,6 +3,7 @@
 //! the reader-sync core (`1RV1NG-Y/reader-sync` `4fab02e`), itself forked from Bits; fixes
 //! are ported by hand (PLAN.md §2).
 
+pub mod fetch;
 pub mod library;
 pub mod model;
 mod node;

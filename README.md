@@ -8,8 +8,9 @@ The phone owns the files and serves them; the PC keeps a copy of the library's i
 browsing never waits for the phone, and fetches tracks as they play. Once paired, the PC
 knows the phone by its key and dials it directly, including when the phone is locked.
 
-Status: under active development. See [STATUS.md](STATUS.md) for what works today and
-[PLAN.md](PLAN.md) for the design.
+Status: under active development. See [STATUS.md](STATUS.md) for what works today,
+[PLAN.md](PLAN.md) for the core design, and [FETCH_PLAN.md](FETCH_PLAN.md) for the built-in
+Get music downloader.
 
 ## Features
 
@@ -29,6 +30,15 @@ Status: under active development. See [STATUS.md](STATUS.md) for what works toda
   from the album cover.
 - **Download to the PC:** save songs, albums or playlists from the phone into your Music
   folder (`music-stream/<artist>/<album>/`), in the background.
+- **Get music (PC and Phone):** search by name, paste a Spotify, Qobuz or Tidal link (track,
+  album, playlist or artist), or import a local `.csv`/`.m3u`/`.m3u8` playlist to download
+  lossless FLACs straight into your library — **Qobuz 16-bit FLAC** by default with automatic
+  **Tidal** fallback (direct FLAC or DASH `.m4a`). Configurable quality (`16-bit FLAC`,
+  `24-bit 96 kHz`, `24-bit Max`), provider order/fallback, strict 24-bit, custom Qobuz/Tidal
+  endpoints, optional synced playlist creation, and automatic Vorbis Comments, cover art and
+  LRCLib synced lyrics embedding. Runs in pure Rust on Linux, Windows and Android — on the
+  phone files land directly in `Music/music-stream/<artist>/<album>/`, and on PC they stage
+  locally (offline-safe, auto-syncing when the phone reconnects) and push to the phone.
 - **Add to the phone:** send songs or a whole folder from the PC to the phone (pick them, or
   drop them on the window on Linux). They land in `Music/music-stream/<artist>/<album>/` and
   are checked end to end. Songs the phone already has are skipped. A switch on the phone
@@ -54,7 +64,7 @@ Status: under active development. See [STATUS.md](STATUS.md) for what works toda
 
 | Path | What it is |
 |---|---|
-| `core/` | `musicstream-core`: identity, pairing, discovery, the replicated document and durable storage (forked from [reader-sync](https://github.com/1RV1NG-Y/reader-sync)); the phone's library scan, index and lyrics; the stream protocol; the PC's index, art and track cache; playlists, likes and history. |
+| `core/` | `musicstream-core`: identity, pairing, discovery, the replicated document and durable storage (forked from [reader-sync](https://github.com/1RV1NG-Y/reader-sync)); the phone's library scan, index and lyrics; the stream protocol; the PC's index, art and track cache; playlists, likes and history; and the pure-Rust **Get music** engine (`core/src/fetch/`). |
 | `player/` | Native playback: decode thread, resampler and lock-free ring feeding the audio callback; queue, shuffle, repeat, seek, gapless; the Opus decoder. |
 | `app/` | The app: React + Vite UI, Tauri v2 shell for Linux, Windows and Android (`app/src-tauri`). |
 
@@ -80,6 +90,19 @@ The desktop app also needs **CMake**, which builds libopus for Opus playback (Wi
 
 The devices talk over UDP port **47120** and mDNS (UDP 5353) on your local network; allow them
 in your firewall (e.g. `sudo ufw allow from 192.168.1.0/24 to any port 47120 proto udp`).
+
+### Song list
+
+To get the phone's library as a spreadsheet (title, artist, album, track, year, genre,
+duration, format, path), read the copy of the index the PC app keeps:
+
+```sh
+cargo run -p musicstream-core --example song-list -- -o songs.csv
+```
+
+Songs you hid in the app, and those in folders you switched off, are left out; `--all`
+includes them with a `hidden` column. Without `-o` it prints to the terminal; pass a path
+to read a different `index.bin`.
 
 ## License
 

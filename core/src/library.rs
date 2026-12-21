@@ -465,10 +465,16 @@ impl Library {
         PutCheck::Go
     }
 
-    /// Creates the file a song is received into. Blocking.
-    pub fn stage(&self, name: &str) -> Result<(File, PathBuf)> {
+    /// Staging directory on the same filesystem as `inbox`, so `place()` can rename atomically.
+    pub fn staging_dir(&self) -> Result<PathBuf> {
         let dir = self.inbox().context("This device has no music folder.")?.join(STAGING);
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        Ok(dir)
+    }
+
+    /// Creates the file a song is received into. Blocking.
+    pub fn stage(&self, name: &str) -> Result<(File, PathBuf)> {
+        let dir = self.staging_dir()?;
         let ext = Path::new(name).extension().and_then(|x| x.to_str()).unwrap_or("flac").to_ascii_lowercase();
         let path = dir.join(format!("{}.{ext}", hex(&rand::random::<[u8; 8]>())));
         let file = File::options().write(true).create_new(true).open(&path).with_context(|| format!("creating {}", path.display()))?;

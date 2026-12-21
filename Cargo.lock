@@ -3626,6 +3626,7 @@ dependencies = [
  "tracing",
  "tracing-android",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -3633,9 +3634,11 @@ name = "musicstream-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "blake3",
  "crc32fast",
  "data-encoding",
+ "futures-util",
  "humantime",
  "image",
  "iroh",
@@ -3647,13 +3650,19 @@ dependencies = [
  "postcard",
  "qrcode",
  "rand 0.9.5",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
+ "time",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
+ "webpki-roots",
  "zstd",
 ]
 
@@ -5261,6 +5270,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-util",
+ "h2",
  "http",
  "http-body",
  "http-body-util",

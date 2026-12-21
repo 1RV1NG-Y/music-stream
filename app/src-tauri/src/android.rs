@@ -38,6 +38,9 @@ pub async fn dispatch(app: &tauri::AppHandle, method: &str, params: serde_json::
         "rescan" => return Ok(serde_json::to_value(node.rescan().await?)?),
         _ => {}
     }
+    if let Some(result) = crate::fetch::dispatch(app, method, &params).await {
+        return result;
+    }
     let library = node.served_library().context("The library isn't open yet.")?;
     let index = library.index();
     if let Some(result) = crate::userdata::dispatch(&node, &index, |_| true, method, params.clone()).await {

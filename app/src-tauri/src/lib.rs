@@ -11,6 +11,7 @@ mod background;
 mod desktop;
 #[cfg(desktop)]
 mod downloads;
+mod fetch;
 #[cfg(desktop)]
 mod media;
 #[cfg(any(target_os = "android", test))]
@@ -115,6 +116,9 @@ pub fn run() {
             if let Err(error) = android::attach(app.handle().clone(), app.path().app_data_dir()?.join("library")) {
                 tracing::error!("the node could not start: {error}");
             }
+            if let Err(e) = fetch::setup(app.handle(), app.path().app_data_dir()?) {
+                tracing::error!("get music could not start: {e:#}");
+            }
             #[cfg(not(target_os = "android"))]
             let node = match NODE.get() {
                 Some(node) => Ok(node.clone()),
@@ -195,6 +199,8 @@ fn forward_events(handle: tauri::AppHandle, node: &Node) {
             match events.recv().await {
                 Ok(event) => {
                     let _ = handle.emit("core-event", event);
+                    #[cfg(desktop)]
+                    fetch::on_phone_connected(&handle);
                 }
                 // Missed events only mean the UI should refresh everything.
                 Err(RecvError::Lagged(_)) => {

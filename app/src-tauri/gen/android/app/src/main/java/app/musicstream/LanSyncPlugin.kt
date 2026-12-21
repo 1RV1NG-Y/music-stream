@@ -12,12 +12,38 @@ import androidx.appcompat.app.AlertDialog
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.Plugin
 
+@InvokeArg
+class OpenUrlArgs {
+  var url: String = ""
+}
+
 @TauriPlugin
 class LanSyncPlugin(private val activity: Activity) : Plugin(activity) {
+  @Command
+  fun openUrl(invoke: Invoke) {
+    val args = invoke.parseArgs(OpenUrlArgs::class.java)
+    val url = args.url.trim()
+    if (!url.startsWith("https://") && !url.startsWith("http://")) {
+      invoke.reject("Only http/https URLs can be opened.")
+      return
+    }
+    activity.runOnUiThread {
+      try {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        activity.startActivity(intent)
+        invoke.resolve()
+      } catch (e: Exception) {
+        invoke.reject(e.message ?: "Could not open browser.")
+      }
+    }
+  }
+
   @Command
   fun showControls(invoke: Invoke) {
     activity.runOnUiThread {

@@ -3,7 +3,7 @@ import {
   ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronLeft, Disc3, Ellipsis, Flame, Heart, History, Keyboard, ListEnd, ListMusic,
   ListPlus, Loader2, Music2, Pause, Pencil, Play, Plus, Repeat, Repeat1, Search, Shuffle, SkipBack, SkipForward, Smartphone,
   Sparkles, Trash2, TrendingUp, Users, Volume1, Volume2, VolumeX, X, HardDriveDownload, GripVertical, EyeOff, Eye, Folder, FolderX,
-  Download, MicVocal, FolderOpen, CircleCheck, CircleAlert, Upload, FileAudio, FolderPlus,
+  Download, MicVocal, FolderOpen, CircleCheck, CircleAlert, Upload, FileAudio, FolderPlus, CloudDownload,
 } from 'lucide-react';
 import { errorText, music, on, useArt } from './api.mjs';
 import {
@@ -13,6 +13,7 @@ import { onFileDrop, ownWindowControls } from './platform.mjs';
 import WindowControls from './WindowControls.jsx';
 import Devices from './Devices.jsx';
 import Lyrics, { CoverGlow } from './Lyrics.jsx';
+import GetMusic, { FetchCard, useFetchState } from './GetMusic.jsx';
 import { Dialog, IconButton } from './ui.jsx';
 
 const SMART_ICONS = { 'on-repeat': Flame, 'recently-played': History, 'recently-added': Sparkles, 'most-played': TrendingUp };
@@ -164,7 +165,8 @@ export default function Desktop() {
 
   const match = matcher(query);
   let content;
-  if (tracks === null) content = <p className="empty">Loading…</p>;
+  if (view.name === 'get') content = <GetMusic tracks={tracks ?? []} />;
+  else if (tracks === null) content = <p className="empty">Loading…</p>;
   else if (!tracks.length) content = <EmptyLibrary remote={remote} onDevices={() => setDevicesOpen(true)} />;
   else if (match && view.name !== 'lyrics') content = <SearchResults albums={albums} match={match} actions={actions} />;
   else if (view.name === 'songs') content = <SongsPage albums={albums} actions={actions} />;
@@ -239,6 +241,7 @@ export default function Desktop() {
         {navItem(isView('artists') || isView('artist'), Users, 'Artists', () => go({ name: 'artists' }))}
         {navItem(isView('folders'), Folder, 'Folders', () => go({ name: 'folders' }))}
         {hiddenTracks.length > 0 && navItem(isView('hidden'), EyeOff, 'Hidden', () => go({ name: 'hidden' }), <span className="count">{hiddenTracks.length}</span>)}
+        {navItem(isView('get'), CloudDownload, 'Get music', () => go({ name: 'get' }))}
         {navItem(false, Upload, 'Add to phone', e => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); setMenu({ at: { x: r.left + 12, y: r.bottom }, addToPhone: true }); })}
         <div className="sidebar-foot">
           {remote && <span title="Songs you’ve played stay here, so they start at once and play without the phone. When it’s full, the songs played longest ago make room.">{(remote.cacheBytes / 1e9).toFixed(1)} of {(remote.cacheLimit / 1e9).toFixed(1)} GB cached</span>}
@@ -255,7 +258,7 @@ export default function Desktop() {
       <PlayerBar player={player} track={current} run={run} actions={actions} queueOpen={queueOpen} lyricsOpen={view.name === 'lyrics'}
         onOpenAlbum={() => current && actions.openAlbum(albumKey(current))} onQueue={() => setQueueOpen(o => !o)}
         onLyrics={() => (view.name === 'lyrics' ? go(view.back ?? { name: 'songs' }) : go({ name: 'lyrics', back: view }))} />
-      <DownloadsCard run={run} />
+      <DownloadsCard run={run} onOpenGet={() => go({ name: 'get' })} />
       {dropping && <div className="drop-hint" aria-hidden="true"><Upload size={40} strokeWidth={1.5} /><strong>Drop to add to the phone</strong><small>Songs go to Music/music-stream on the phone</small></div>}
 
       {menu && <TrackMenu menu={menu} lists={lists} actions={actions} run={run} reload={loadLists} onNew={tracks => setNaming({ tracks })}
@@ -655,20 +658,23 @@ function LyricsPage({ track, player, run, onClose }) {
   );
 }
 
-/** Songs being saved onto this PC: progress while it works, then where they went. */
-function DownloadsCard({ run }) {
+/** Songs being saved onto this PC or fetched from online providers. */
+function DownloadsCard({ run, onOpenGet }) {
   const [d, setD] = useState(null);
+  const fetchState = useFetchState();
   useEffect(() => {
     music('downloads').then(setD, () => {});
     return on('downloads', setD);
   }, []);
   const jobs = d?.jobs ?? [];
-  if (!jobs.length) return null;
+  const hasFetch = (fetchState.jobs?.length ?? 0) > 0 || !!fetchState.verify;
+  if (!jobs.length && !hasFetch) return null;
   const down = jobs.filter(j => j.kind === 'download');
   const up = jobs.filter(j => j.kind === 'upload');
-  const where = d.folder.split(/[\\/]/).slice(-2).join('/');
+  const where = d?.folder?.split(/[\\/]/).slice(-2).join('/') ?? 'music-stream';
   return (
     <aside className="downloads" aria-live="polite">
+      {hasFetch && <FetchCard onOpen={onOpenGet} />}
       {down.length > 0 && <Transfers jobs={down} kind="download" run={run} icon={Download}
         doing={n => `Saving ${n} to this PC`} done={n => `Saved ${n} to ${where}`} none="Nothing was saved"
         retry={failed => run('download', { ids: failed.map(f => f.id) })}

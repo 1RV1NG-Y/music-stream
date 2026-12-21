@@ -86,3 +86,14 @@ test('cover palettes: main colour first, a different hue next; greys stay grey',
   }
   assert.deepEqual(pickPalette(new Uint8ClampedArray(0)), defaultPalette);
 });
+
+test('libraryTrackKeys matches catalog tracks ignoring case, accents, and featured artists', async () => {
+  const { libraryTrackKeys, isInLibrary } = await import('../src/library.mjs');
+  const keys = libraryTrackKeys([
+    t('1', { title: 'Halo', artist: 'Beyoncé' }),
+    t('2', { title: 'Go Easy (from GTAVI The Album)', artist: 'Dua Lipa, Grand Theft Auto VI' }),
+  ]);
+  assert.equal(isInLibrary({ title: 'halo', artist: 'Beyonce' }, keys), true);
+  assert.equal(isInLibrary({ title: 'Go Easy (from GTAVI The Album)', artist: 'Dua Lipa' }, keys), true);
+  assert.equal(isInLibrary({ title: 'Different Song', artist: 'Dua Lipa' }, keys), false);
+});

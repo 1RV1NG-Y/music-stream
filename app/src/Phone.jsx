@@ -2,13 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronDown, ChevronLeft, Disc3, Ellipsis, Eye, EyeOff, Flame, Folder, FolderX, Heart,
   History, ListEnd, ListMusic, ListPlus, Loader2, MoreHorizontal, Music2, Pause, Play, Plus, RefreshCw, Repeat, Repeat1, Search,
-  Shuffle, SkipBack, SkipForward, Smartphone, Sparkles, Trash2, TrendingUp, Users, Wifi, X, MicVocal, HardDriveDownload,
+  Shuffle, SkipBack, SkipForward, Smartphone, Sparkles, Trash2, TrendingUp, Users, Wifi, X, MicVocal, HardDriveDownload, CloudDownload,
 } from 'lucide-react';
 import { devices, errorText, music, on, useArt } from './api.mjs';
 import { SONG_SORTS, albumKey, formatLength, formatTime, groupAlbums, groupArtists, matcher, sortSongs, sortTracks, tracksFor } from './library.mjs';
 import { androidSyncControls, onBackButton } from './platform.mjs';
 import Devices from './Devices.jsx';
 import Lyrics, { CoverGlow } from './Lyrics.jsx';
+import GetMusic, { FetchCard, useFetchState } from './GetMusic.jsx';
 import { ago } from './ui.jsx';
 
 const SMART_ICONS = { 'on-repeat': Flame, 'recently-played': History, 'recently-added': Sparkles, 'most-played': TrendingUp };
@@ -124,9 +125,12 @@ export default function Phone() {
   useEffect(() => onBackButton(() => backRef.current()), []);
 
   const top = stack[stack.length - 1];
+  const fetchState = useFetchState();
+  const hasBgFetch = top?.name !== 'get' && ((fetchState.jobs?.length ?? 0) > 0 || !!fetchState.verify);
   let title = TABS.find(t => t.id === tab)?.label;
   let body;
-  if (tracks === null) body = <p className="empty">Loading…</p>;
+  if (top?.name === 'get') { title = 'Get music'; body = <GetMusic tracks={tracks ?? []} mobile />; }
+  else if (tracks === null) body = <p className="empty">Loading…</p>;
   else if (query !== null) body = <SearchResults albums={albums} query={query} actions={actions} />;
   else if (top?.name === 'album') {
     const album = albums.find(a => a.key === top.key);
@@ -158,14 +162,17 @@ export default function Phone() {
         {query !== null
           ? <input className="m-search" autoFocus type="search" placeholder="Search songs, albums, artists" value={query} onChange={e => setQuery(e.target.value)} />
           : <h1>{title}</h1>}
-        <button type="button" className="m-icon" aria-label={query !== null ? 'Close search' : 'Search'} onClick={() => setQuery(q => (q === null ? '' : null))}>
-          {query !== null ? <X size={22} /> : <Search size={22} />}
-        </button>
+        {top?.name !== 'get' && (
+          <button type="button" className="m-icon" aria-label={query !== null ? 'Close search' : 'Search'} onClick={() => setQuery(q => (q === null ? '' : null))}>
+            {query !== null ? <X size={22} /> : <Search size={22} />}
+          </button>
+        )}
       </header>
 
       {error && <p className="m-error" role="alert" onClick={() => setError('')}>{error}</p>}
       <main className="m-body">{body}</main>
 
+      {hasBgFetch && <div className="m-fetch-bar"><FetchCard onOpen={() => push({ name: 'get' })} /></div>}
       {current && <MiniPlayer track={current} player={player} run={run} onOpen={() => setNowOpen(true)} />}
       <nav className="m-tabs">
         {TABS.map(t => (
@@ -405,6 +412,9 @@ function MoreTab({ hiddenCount, onDevices, onOpen, onError }) {
         <button type="button" disabled={status?.scanning} onClick={() => music('rescan').then(load, e => onError(errorText(e)))}><RefreshCw size={16} /> Scan again</button>
       </section>
       <div className="m-list">
+        <button type="button" className="m-pl-row" onClick={() => onOpen({ name: 'get' })}>
+          <span className="m-pl-icon"><CloudDownload size={22} /></span><span className="m-row-text"><strong>Get music</strong><small>Search, paste Spotify links, or import playlists</small></span>
+        </button>
         <button type="button" className="m-pl-row" onClick={() => onOpen({ name: 'folders' })}>
           <span className="m-pl-icon"><Folder size={22} /></span><span className="m-row-text"><strong>Folders</strong><small>Choose which folders count as music</small></span>
         </button>

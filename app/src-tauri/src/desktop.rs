@@ -363,6 +363,9 @@ pub async fn dispatch(app: &AppHandle, method: &str, p: Value) -> Result<Value> 
     if let Some(result) = crate::downloads::dispatch(app, method, &p).await {
         return result;
     }
+    if let Some(result) = crate::fetch::dispatch(app, method, &p).await {
+        return result;
+    }
     Ok(match method {
         "lyrics" => {
             let IdParam { id } = serde_json::from_value(p)?;
