@@ -884,7 +884,8 @@ All of the above, with these differences:
 - **Checked on the S22 from Linux:** a FLAC and an Opus song, a batch of three (50–75 ms each
   once sent), the same song again (`AlreadyThere` from the phone's own list), a byte copy of a
   cached song (`AlreadyThere` from the PC's index), all indexed after one rescan and cached on
-  the PC. Not yet checked by the user in the desktop UI, nor on Windows.
+  the PC. The user then tried it all in the desktop UI on Linux: works. Not yet tried on
+  Windows.
 
 ### Decided by the user (2026-12-13)
 

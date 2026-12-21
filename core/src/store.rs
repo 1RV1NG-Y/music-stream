@@ -183,6 +183,26 @@ impl DocStore {
     }
 }
 
+/// Loads the snapshot and the intact log records from `dir` into `doc` without writing
+/// anything, so tools can read a library that a running app holds open. A torn log tail is
+/// skipped (not repaired); a compaction landing mid-read can leave out the newest changes.
+/// Returns false when `dir` holds no library.
+pub fn load_read_only(dir: &Path, doc: &LoroDoc) -> Result<bool> {
+    let snapshot = match fs::read(dir.join("library.snapshot")) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).context("reading library.snapshot"),
+    };
+    if let Some(bytes) = &snapshot {
+        doc.import(unwrap_snapshot(bytes).context("library.snapshot is damaged")?).context("library.snapshot could not be loaded")?;
+    }
+    let (records, _, total_len) = read_log(&dir.join("library.log"))?;
+    for record in &records {
+        doc.import(record).context("library.log contains an update that could not be loaded")?;
+    }
+    Ok(snapshot.is_some() || total_len > 0)
+}
+
 fn unwrap_snapshot(bytes: &[u8]) -> Result<&[u8]> {
     if bytes.len() < 12 || &bytes[..8] != SNAPSHOT_MAGIC {
         bail!("not a music-stream snapshot");
@@ -283,6 +303,27 @@ mod tests {
         let again = LoroDoc::new();
         DocStore::open(dir.path(), &again).unwrap();
         assert_eq!(again.get_deep_value(), doc.get_deep_value());
+    }
+
+    #[test]
+    fn read_only_load_sees_everything_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = LoroDoc::new();
+        let mut store = DocStore::open(dir.path(), &doc).unwrap();
+        note(&doc, "a", "1");
+        store.persist(&doc).unwrap();
+        store.compact(&doc).unwrap();
+        note(&doc, "b", "2");
+        store.persist(&doc).unwrap();
+        // A torn record at the end, as if the app were mid-append.
+        OpenOptions::new().append(true).open(dir.path().join("library.log")).unwrap().write_all(&[9, 0, 0, 0, 1]).unwrap();
+        let before = fs::read(dir.path().join("library.log")).unwrap();
+
+        let copy = LoroDoc::new();
+        assert!(load_read_only(dir.path(), &copy).unwrap());
+        assert_eq!(copy.get_deep_value(), doc.get_deep_value());
+        assert_eq!(fs::read(dir.path().join("library.log")).unwrap(), before);
+        assert!(!load_read_only(&dir.path().join("missing"), &LoroDoc::new()).unwrap());
     }
 
     #[test]

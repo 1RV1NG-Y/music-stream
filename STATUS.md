@@ -5,7 +5,7 @@ says what is done, what is verified, and exactly what is left, so work can resum
 
 Last updated: 2026-12-13: Windows drops its system title bar (below, Known gaps). Adding songs
 from the PC to the phone is built (PLAN §13; the user
-waived review), checked on the S22 from Linux, not yet tried by the user. 2026-11-08: downloads to the PC and synced lyrics (below); visualizer designs
+waived review), checked on the S22 from Linux; the user tried it all on Linux the same day: works. 2026-11-08: downloads to the PC and synced lyrics (below); visualizer designs
 in `design/visualizers.html` await polish. 2026-11-07: Opus support. The user has used the desktop, phone-player and
 hiding builds since 2026-10-30 on Linux, Windows (their own build) and the S22: all works as
 expected.
@@ -146,8 +146,8 @@ favorites, shuffle or repeat yet; no OS media keys yet.
 | Step 0: the app's own uid can create, rename, overwrite and delete audio files in `Music/` by path; names without an audio extension are refused, so staging is `Music/music-stream/.incoming/<random>.<ext>` | a temporary probe in `android.rs` (removed) | run on the S22 (PLAN §13 has the log) |
 | `Put` stream request: the phone checks the switch, duplicates (size + sample, in the index and among songs placed since the last scan), the extension, 2 GiB and free space (1 GiB kept); receives on a blocking thread with BLAKE3, a 60 s stall limit; places by the file's own tags in `Music/music-stream/<album artist>/<album>/`, " (2)" on a clash; deletes the staged file on any failure; cleans staging at start; rescans and publishes 3 s after the last song | `core/src/proto.rs`, `library.rs` (`check_put`, `stage`, `place`), `node/stream.rs` (`serve_put`, `put_track`) | `core/tests/stream.rs` `the_pc_adds_songs_to_the_phone`: byte-exact placement, `AlreadyThere` before any index has it, " (2)", `../../../evil.flac` stays in the inbox, a bad hash and a cancel leave nothing, `.txt` / nearly full / switched off refused before sending, a connection closed mid-song is retried once and the song lands once |
 | PC: fingerprint and full hash, skip what its own index already has, send, then copy the file into its track cache when the index lists it (matched by size + sample, re-copied under each new rev for 10 min, since Android changes a new file's rev seconds after it lands) | `core/src/remote.rs` (`add_to_phone`, `plant_seeds`) | same test, including a song touched on the phone after caching (new rev, cached again) |
-| Desktop: "Add to phone" in the sidebar (Choose songs… / Choose a folder…; folders walked for audio files); drop files on the window (Linux); a card per direction (progress, Cancel, Try again, "n were already there") | `app/src-tauri/src/downloads.rs`, `app/src/Desktop.jsx`, `platform.mjs` | builds; `folders_expand_to_their_songs`; not yet tried by the user |
-| Phone: "Songs from computers" switch under More, on by default | `android.rs`, `Phone.jsx` | builds; not yet tried by the user |
+| Desktop: "Add to phone" in the sidebar (Choose songs… / Choose a folder…; folders walked for audio files); drop files on the window (Linux); a card per direction (progress, Cancel, Try again, "n were already there") | `app/src-tauri/src/downloads.rs`, `app/src/Desktop.jsx`, `platform.mjs` | `folders_expand_to_their_songs`; used by the user on Linux (picker, folder, drop, card, already-there, Cancel): works |
+| Phone: "Songs from computers" switch under More, on by default | `android.rs`, `Phone.jsx` | used by the user: works |
 
 Checked on the S22 from Linux through a temporary dev harness (removed): a FLAC, an Opus, a
 batch of three (50–75 ms per song), repeats answered `AlreadyThere`, all indexed and cached on
