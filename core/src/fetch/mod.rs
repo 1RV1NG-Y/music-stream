@@ -3,6 +3,7 @@
 //! CSV/M3U import, LRCLib lyrics, and lofty tagging). Pure Rust so the same code runs on
 //! Linux, Windows, and Android.
 
+mod fmp4;
 pub mod playlist_import;
 pub mod qobuz;
 pub mod spotify;

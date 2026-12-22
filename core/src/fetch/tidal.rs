@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 
 use super::{
-    DEFAULT_USER_AGENT, RemoteTrack, ResolveResult, VerifyCallback, check_cancel, hex_random_8,
+    DEFAULT_USER_AGENT, RemoteTrack, ResolveResult, VerifyCallback, check_cancel, fmp4, hex_random_8,
     parse_year,
     qobuz::stream_flac,
     score_candidate,
@@ -208,7 +208,8 @@ impl TidalClient {
     }
 
     /// Finds the Tidal track ID and downloads 16-bit FLAC (`LOSSLESS`) into `dest_dir`.
-    /// Handles both direct BTS `.flac` streams and segmented DASH `.m4a` (FLAC-in-MP4) manifests.
+    /// Handles both direct BTS `.flac` streams and segmented DASH manifests (FLAC in
+    /// fragmented MP4, unwrapped to plain `.flac`).
     /// Returns `(downloaded_path, ext, provider_label, quality_label, bit_depth, sample_rate)`.
     pub async fn download_track<F>(
         &self,
@@ -298,7 +299,7 @@ impl TidalClient {
                 Ok((path, "flac".into()))
             }
             TidalManifest::DashSegments { init_url, media_urls } => {
-                let path = dest_dir.join(format!("dl-{}.m4a", hex_random_8()));
+                let path = dest_dir.join(format!("dl-{}.flac", hex_random_8()));
                 let total_segs = (media_urls.len() + 1) as u64;
                 on_progress(&format!("Downloading (Tidal {label})…"), 0, total_segs);
                 let res = async {
@@ -321,7 +322,13 @@ impl TidalClient {
                             bail!("Tidal segment {} returned HTTP {}", idx + 1, resp.status());
                         }
                         let bytes = resp.bytes().await?;
-                        file.write_all(&bytes).await?;
+                        if idx == 0 {
+                            file.write_all(&fmp4::flac_header(&bytes).context("reading the Tidal stream header")?).await?;
+                        } else {
+                            for frames in fmp4::flac_frames(&bytes).with_context(|| format!("reading Tidal segment {}", idx + 1))? {
+                                file.write_all(frames).await?;
+                            }
+                        }
                         on_progress(&format!("Downloading (Tidal {label})…"), (idx + 1) as u64, total_segs);
                     }
                     file.flush().await?;
@@ -332,7 +339,7 @@ impl TidalClient {
                     let _ = std::fs::remove_file(&path);
                     return Err(e);
                 }
-                Ok((path, "m4a".into()))
+                Ok((path, "flac".into()))
             }
         }
     }

@@ -33,7 +33,7 @@ Get music downloader.
 - **Get music (PC and Phone):** search by name, paste a Spotify, Qobuz or Tidal link (track,
   album, playlist or artist), or import a local `.csv`/`.m3u`/`.m3u8` playlist to download
   lossless FLACs straight into your library — **Qobuz 16-bit FLAC** by default with automatic
-  **Tidal** fallback (direct FLAC or DASH `.m4a`). Configurable quality (`16-bit FLAC`,
+  **Tidal** fallback (direct FLAC, or DASH unwrapped to FLAC). Configurable quality (`16-bit FLAC`,
   `24-bit 96 kHz`, `24-bit Max`), provider order/fallback, strict 24-bit, custom Qobuz/Tidal
   endpoints, optional synced playlist creation, and automatic Vorbis Comments, cover art and
   LRCLib synced lyrics embedding. Runs in pure Rust on Linux, Windows and Android — on the

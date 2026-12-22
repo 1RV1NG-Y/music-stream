@@ -216,6 +216,12 @@ whether the 5 Ogg files are Vorbis or Opus. (They were Opus; supported since 202
 ## Known gaps / notes for whoever continues
 
 - Windows builds and releases: `.github/workflows` (the user's PR #1).
+- 2026-12-21: songs Get music took from Tidal as DASH showed 0:00 and couldn't be seeked: they
+  were saved as fragmented MP4, whose duration field is 0. `core/src/fetch/fmp4.rs` now unwraps
+  them to plain FLAC, bit for bit. Checked with the song the user reported (FLAC MD5 passes,
+  length 5:45, sample-exact seeks in the player). Installed on the Linux
+  PC and the S22 the same day; the user downloaded the song again and it works.
+  `.m4a` files downloaded before this stay broken until replaced.
 - Since 2026-12-13 Windows has no system title bar either (`decorations: false`): the app's
   own minimize / maximize / close sit in its top bar, as on Linux. Tauri keeps it a normal
   window: native resize edges (its hit-test windows), drag with Aero snap (the OS move loop),
