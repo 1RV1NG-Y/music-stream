@@ -8,9 +8,19 @@ The phone owns the files and serves them; the PC keeps a copy of the library's i
 browsing never waits for the phone, and fetches tracks as they play. Once paired, the PC
 knows the phone by its key and dials it directly, including when the phone is locked.
 
+![Album grid in the desktop app, with playlists on the left and the player at the bottom](docs/images/desktop.png)
+
 Status: under active development. See [STATUS.md](STATUS.md) for what works today,
 [PLAN.md](PLAN.md) for the core design, and [FETCH_PLAN.md](FETCH_PLAN.md) for the built-in
 Get music downloader.
+
+<p>
+  <img src="docs/images/lyrics.png" height="300" alt="Timed lyrics following the song on the desktop">
+  <img src="docs/images/phone-songs.png" height="300" alt="Song list in the Android app">
+  <img src="docs/images/phone-playing.png" height="300" alt="Now playing screen in the Android app">
+</p>
+
+<sub>Sample library: the artists, albums and covers are made up.</sub>
 
 ## Features
 
